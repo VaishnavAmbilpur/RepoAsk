@@ -1,0 +1,47 @@
+[
+  {
+    "step": "ruff",
+    "status": "PASS",
+    "seconds": 0.52
+  },
+  {
+    "step": "pytest",
+    "status": "PASS",
+    "seconds": 24.55
+  },
+  {
+    "step": "validate_golden",
+    "status": "PASS",
+    "seconds": 0.51
+  },
+  {
+    "step": "run_tier_a",
+    "status": "PASS",
+    "seconds": 6.02
+  },
+  {
+    "step": "secret_scan",
+    "status": "PASS",
+    "seconds": 0.1
+  },
+  {
+    "step": "frontend_build",
+    "status": "PASS",
+    "seconds": 31.07
+  },
+  {
+    "step": "frontend_test",
+    "status": "PASS",
+    "seconds": 7.53
+  },
+  {
+    "step": "smoke",
+    "status": "PASS",
+    "seconds": 4.55
+  },
+  {
+    "step": "e2e_local",
+    "status": "PASS",
+    "seconds": 63.17
+  }
+]

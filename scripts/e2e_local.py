@@ -48,7 +48,7 @@ def _start_server(db_path: Path, log_path: Path, extra_env: dict[str, str] | Non
         "TURSO_AUTH_TOKEN": "",
         "LLM_PROVIDERS": "fake",
         "FRONTEND_ORIGIN": "http://localhost:5173",
-        "OPENROUTER_API_KEY": "sk-or-dummy-for-readyz",
+        "OPENROUTER_API_KEY": "sk-or-v1-xxxx-dummy-for-readyz",
         "REQUESTS_PER_IP_PER_HOUR": "200",
         "FRESH_PER_IP_PER_DAY": "50",
         "LLM_DAILY_BUDGET": "100",
@@ -59,17 +59,23 @@ def _start_server(db_path: Path, log_path: Path, extra_env: dict[str, str] | Non
         env.update(extra_env)
 
     log_fh = open(log_path, "w", encoding="utf-8")
+    popen_kwargs: dict = {}
+    if os.name != "nt":
+        popen_kwargs["start_new_session"] = True
     proc = subprocess.Popen(
         [sys.executable, "-m", "uvicorn", "app.main:app", "--host", "127.0.0.1", "--port", str(port)],
         cwd=str(BACKEND),
         env=env,
-        stdout=subprocess.DEVNULL,
-        stderr=log_fh,
+        stdout=log_fh,
+        stderr=subprocess.STDOUT,
         text=True,
+        **popen_kwargs,
     )
     base = f"http://127.0.0.1:{port}"
     deadline = time.time() + 30
     while time.time() < deadline:
+        if proc.poll() is not None:
+            break
         try:
             r = httpx.get(f"{base}/healthz", timeout=2.0)
             if r.status_code == 200:
@@ -77,18 +83,26 @@ def _start_server(db_path: Path, log_path: Path, extra_env: dict[str, str] | Non
         except Exception:
             pass
         time.sleep(0.3)
-    proc.terminate()
-    log_fh.close()
-    raise RuntimeError("Uvicorn did not become healthy within 30s")
+    _stop_server(proc, log_fh, log_path)
+    tail = "\n".join(log_path.read_text(encoding="utf-8", errors="ignore").splitlines()[-30:])
+    raise RuntimeError(f"Uvicorn did not become healthy within 30s\n{tail}")
 
 
 def _stop_server(proc: subprocess.Popen, log_fh, log_path: Path) -> str:
-    proc.terminate()
-    try:
-        proc.wait(timeout=5)
-    except subprocess.TimeoutExpired:
-        proc.kill()
-        proc.wait(timeout=5)
+    if proc.poll() is None:
+        if os.name == "nt":
+            subprocess.run(
+                ["taskkill", "/T", "/F", "/PID", str(proc.pid)],
+                stdout=subprocess.DEVNULL,
+                stderr=subprocess.DEVNULL,
+            )
+        else:
+            proc.terminate()
+        try:
+            proc.wait(timeout=5)
+        except subprocess.TimeoutExpired:
+            proc.kill()
+            proc.wait(timeout=5)
     log_fh.close()
     return log_path.read_text(encoding="utf-8", errors="ignore") if log_path.exists() else ""
 

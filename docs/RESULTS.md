@@ -13,9 +13,10 @@
 
 ## Design decisions and what failed
 
-- **Semantic router:** skipped — keyword intent router already achieved `1.0000` route accuracy on Tier A, so a semantic router could not improve it and was not added.
-
-- **0.5/0.5 weights:** tried, did not help (MRR dropped from 0.6958 to 0.6750).
-- **README boost on overview queries:** tried, hurt MRR (0.6958 vs 0.7479 without boost) because it pushed README chunks above implementation files. Disabled by default (`README_BOOST=0`).
-- **0.7/0.3 + abstain=0.50:** kept — preserves `abstain_precision=1.0000` and lifts `abstain_recall` to `0.7500` (whereas 0.6/0.4 at 0.50 dropped `abstain_precision` to 0.6000).
-- **LRU index cache:** stores pre-normalized `float32` numpy matrix + BM25 per repo (max 3 repos), eliminating per-query JSON embedding parsing.
+- **Silent DB fallback (F1/F2):** `get_db()` previously fell back to `local.db` on any Turso failure, causing indexed repos to vanish on Render's ephemeral disk. Production (`ENV=production` or `RENDER`) now fails fast at startup if Turso credentials are missing.
+- **Embedding-space mismatch (F3):** Silent OpenRouter-to-FastEmbed fallback mixed incompatible vector dimensions in one repo. Fixed by pinning `embed_model` and `embed_dim` per repository, purging untracked legacy rows on startup, and raising `EMBED_MISMATCH` on dimension mismatch.
+- **Scarce free-tier quota (F9):** OpenRouter `:free` allows ~50 req/day. Added a DB-backed daily budget guard (`LLM_DAILY_BUDGET=40`), per-IP daily limits (`FRESH_PER_IP_PER_DAY=5`), answer caching, and degraded mode (top retrieved chunks with citations, 0 LLM calls).
+- **Cold starts & build-time env vars (F7):** Render free sleeps after 15 min (~60s cold start); Vite bakes `VITE_BACKEND_URL` at build time. Frontend now pings `/healthz` on load (showing a waking banner after 5s) and warns if `localhost` leaks into a production build.
+- **Retrieval ablations (Phase D):** `0.5/0.5` hurt MRR (`0.6750`), and `README_BOOST` hurt MRR (`0.6958` vs `0.7479`). Kept `0.70/0.30` with `README_BOOST=0` and `ABSTAIN_THRESHOLD=0.50` (`abstain_precision=1.0000`, `abstain_recall=0.7500`).
+- **Semantic router (Phase E):** Skipped because the deterministic keyword router already achieved `1.0000` route accuracy on Tier A.
+- **Tier B live evals:** `not run` (no `OPENROUTER_API_KEY` configured in offline workspace).

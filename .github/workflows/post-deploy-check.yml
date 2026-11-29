@@ -1,0 +1,49 @@
+name: Post-deploy check
+
+on:
+  push:
+    branches: [main]
+  workflow_dispatch:
+
+jobs:
+  verify-deployed:
+    runs-on: ubuntu-latest
+    env:
+      BACKEND_URL: ${{ secrets.BACKEND_URL }}
+      FRONTEND_URL: ${{ secrets.FRONTEND_URL }}
+    steps:
+      - uses: actions/checkout@v4
+      - uses: astral-sh/setup-uv@v4
+      - name: Check secrets
+        id: secrets
+        run: |
+          if [ -z "$BACKEND_URL" ] || [ -z "$FRONTEND_URL" ]; then
+            echo "Notice: BACKEND_URL or FRONTEND_URL secret unset; skipping post-deploy check."
+            echo "skip=true" >> "$GITHUB_OUTPUT"
+          else
+            echo "skip=false" >> "$GITHUB_OUTPUT"
+          fi
+      - name: Poll /readyz up to 15 minutes
+        if: steps.secrets.outputs.skip == 'false'
+        run: |
+          deadline=$(( $(date +%s) + 900 ))
+          while [ $(date +%s) -lt $deadline ]; do
+            resp=$(curl -sS --max-time 15 "$BACKEND_URL/readyz" || true)
+            status=$(echo "$resp" | python3 -c "import sys,json; d=json.load(sys.stdin); print(d.get('status',''))" 2>/dev/null || echo "")
+            commit=$(echo "$resp" | python3 -c "import sys,json; d=json.load(sys.stdin); print(d.get('commit',''))" 2>/dev/null || echo "")
+            if [ "$status" = "ok" ]; then
+              if [ -z "$commit" ] || [ "$commit" = "${{ github.sha }}" ]; then
+                echo "Readyz OK (commit=$commit)"
+                exit 0
+              fi
+            fi
+            echo "Waiting for deploy (status=$status commit=$commit expected=${{ github.sha }})..."
+            sleep 20
+          done
+          echo "Timed out waiting for /readyz"
+          exit 1
+      - name: Run deployed verification
+        if: steps.secrets.outputs.skip == 'false'
+        run: |
+          uv run --with httpx python scripts/test_deployed.py --api "$BACKEND_URL" --frontend "$FRONTEND_URL"
+

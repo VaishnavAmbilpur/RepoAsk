@@ -9,3 +9,12 @@
 | Render build fails | Wrong Python version or missing `uv.lock` / wheel mismatch | Verify `PYTHON_VERSION=3.12` in `render.yaml` and `backend/uv.lock` is committed |
 | `/readyz` returns 503 | One or more readiness checks failed (`db`, `db_persistent`, `git_available`) | Inspect JSON `checks` object returned by `GET /readyz` |
 
+## If a test hangs
+
+`scripts/verify_all.py` enforces hard per-step timeouts, kills the full process tree on `TIMEOUT`, prints a 30s heartbeat, and saves progress after each step to `docs/evidence/verify_last.json`.
+
+- Run a single step: `python scripts/verify_all.py --only pytest` (or `--from smoke`, `--skip-frontend`)
+- Resume from the last incomplete/failed step: `python scripts/verify_all.py --resume`
+- Step limits: `ruff` (60s), `pytest` (180s), `validate_golden` (30s), `run_tier_a` (300s), `secret_scan` (30s), `frontend_build` (300s), `frontend_test` (180s), `smoke` (120s), `e2e_local` (600s).
+- On Windows, if a previous run was killed mid-flight, check Task Manager for stray `python`, `uvicorn`, or `node` processes holding ports.
+

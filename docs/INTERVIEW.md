@@ -1,36 +1,57 @@
-# RepoAsk Interview Prep
+# RepoAsk — Interview Preparation
 
-## Phase 0 & Phase A Notes
-- **Diagnosability:** Every error returns `{"error":{"code","message","hint","request_id"}}` with `X-Request-ID` header and structured `key=value` logs.
-- **Persistent DB:** Production (`ENV=production` or `RENDER`) fails fast at startup if `TURSO_DATABASE_URL` is not `libsql://` or `https://` or if `TURSO_AUTH_TOKEN` is missing—eliminating silent local-file fallback on Render's ephemeral disk.
-- **Deploy:** `render.yaml` uses Native Python 3.12 + `uv sync --locked --no-dev` + `warm_models.py`; frontend uses `npm` and bakes `VITE_BACKEND_URL` at build time with a runtime warning if `localhost` leaks into production.
+## 1. 60-Second Pitch
+- **Problem:** Developers onboarding to an unfamiliar GitHub repo waste hours grepping files, while generic LLM chats hallucinate file paths and line numbers.
+- **What it does:** RepoAsk shallow-clones a public GitHub repo, chunks it by language, indexes embeddings in Turso, and answers questions with verified `[path:start-end]` citations.
+- **Measured number:** On our 28-row offline golden eval (Tier A), tuned hybrid retrieval achieves **0.9167 recall@5**, **0.7479 MRR**, and **1.0000 abstain precision** with zero LLM calls.
+- **Real bug fixed:** Production previously fell back silently to `local.db` on Render's ephemeral disk when Turso hiccuped, wiping indexed repos on restart; and embedding fallback silently mixed 1024-d cloud vectors with 384-d local vectors. Both now fail fast or raise explicit `AppError` codes.
 
-## Phase B Notes
-- **Embedding Pinning:** Removed silent cloud-to-local fallback. Each repo stores `embed_model` and `embed_dim`; dimension mismatch raises `EMBED_MISMATCH`, and unavailable embedding providers fall back to BM25-only.
-- **Unified LLM Gateway (`app/llm.py`):** Enforces `LLM_DAILY_BUDGET` (default 40), per-model circuit breaker (2 failures -> 10m cooldown), retries only on 429/5xx/timeouts, and a deterministic `fake` provider for offline testing.
-- **Graceful Degradation & Quotas:** Exhausted IP daily quota (`ip_daily`), site budget (`site_daily`), or LLM failures return top retrieved chunks with citations and `degraded=true` instead of 500s.
+## 2. 2-Minute Architecture Walk
+```mermaid
+flowchart LR
+    Q[Question] --> R[route: keyword intent]
+    R --> RET[retrieve: float32 cosine + BM25]
+    RET -->|score < 0.50| AB[Abstain: 0 LLM calls]
+    RET --> G[grade: deterministic]
+    G -->|weak & rw < 1| RW[rewrite: 1 LLM call] --> RET
+    G -->|ok| SYN[synthesize: 1 LLM call]
+    SYN --> CHK[check: paths & lines in context]
+    CHK -->|fail & regen < 1| SYN
+    CHK --> VER[verify: strict citation gate]
+```
+1. **Clone & Chunk:** `ingest.py` validates `https://github.com/owner/repo`, clones with a 60s timeout and 50 MB cap, splits by AST/language (`RecursiveCharacterTextSplitter`).
+2. **Embed & Store:** Embeds with pinned `BAAI/bge-small-en-v1.5` (384-d) and stores `embed_model`/`embed_dim` on the repo row in Turso.
+3. **Hybrid Search:** Caches normalized `float32` matrix + `BM25Okapi` in a 3-repo LRU cache (`0.70` cosine + `0.30` BM25).
+4. **Orchestrate & Verify:** 7-node LangGraph (`route -> retrieve -> grade -> [rewrite] -> synthesize -> check -> [regen] -> verify`), streaming real node updates over SSE and releasing tokens only after `verify` confirms citations.
 
-## Phase C Notes
-- **Offline Evaluation Harness:** Built 2 synthetic repos (`fastapi_service`, `express_api`) and a 28-row `golden.jsonl` (lookup, explain, cross_file, catalog, unanswerable, injection) validated against actual fixture paths.
-- **Tier A Gate (Zero LLM Calls):** Baseline achieved `recall@5=0.9167`, `MRR=0.6958`, `route_accuracy=1.0000`, `abstain_recall=0.0000` (before abstention threshold).
+## 3. Six Core Concepts
+1. **Ingestion & Chunking:** Language-aware `RecursiveCharacterTextSplitter` (900 chars, 120 overlap), capped at 120 chunks/repo for 512 MB RAM. *Alternative rejected:* fixed-size character splitting (breaks mid-function). *Failure:* files >500 KB or repos >50 MB are skipped/rejected (`CLONE_FAILED`).
+2. **Hybrid Retrieval:** `0.70 * cosine + 0.30 * BM25` with a 3-repo `float32` LRU cache. *Alternative rejected:* vector DB (unnecessary for ~120–450 chunks/repo). *Measured:* `0.9167` recall@5, `0.7479` MRR (disabling README boost improved MRR from `0.6958`).
+3. **LangGraph Flow:** Deterministic routing/grading/checking around 1–2 LLM calls (`MAX_REWRITES=1`, `MAX_REGEN=1`). *Alternative rejected:* open-ended tool-calling agent (burns scarce free quota).
+4. **Reliability Under Scarce Quota:** `app/llm.py` enforces `LLM_DAILY_BUDGET=40`, per-IP daily limits (`FRESH_PER_IP_PER_DAY=5`), circuit breaker (2 failures -> 10m cooldown), answer cache, and degraded chunk-only mode.
+5. **Evaluation:** Two-tier evals — Tier A (28 golden rows, 0 LLM calls, CI gate) and Tier B (resumable cache, `--max-calls`). Tier B live faithfulness is `TODO` (no key in offline env).
+6. **Input Security:** Strict URL parser (`URL_INVALID`), 60s/50 MB clone guard (`CLONE_FAILED`), `<repo_context>` isolation, and production CORS allowlist.
 
-## Phase D Notes
-- **LRU Index Cache:** Avoids re-parsing JSON embeddings and rebuilding BM25 on every query by caching a normalized `float32` numpy matrix + `BM25Okapi` for up to 3 repos, invalidated on re-index.
-- **Ablation-Driven Tuning:** Switched default weights to `0.70/0.30`, disabled `README_BOOST` (`0.6958` -> `0.7479` MRR), and set `ABSTAIN_THRESHOLD=0.50` (`abstain_precision=1.00`, `abstain_recall=0.75`).
+## 4. Likely Interview Questions
+- **Why cosine + BM25 and why 0.70/0.30?** Semantic vectors match concepts; BM25 catches exact symbol names. Tier A ablations showed `0.70/0.30` preserved `1.0000` abstain precision at threshold `0.50`, whereas `0.60/0.40` dropped precision to `0.60`.
+- **Why no vector DB and when add one?** Brute-force `float32` matrix multiply over <=450 chunks takes milliseconds in memory. Would add pgvector/Qdrant above ~50k chunks or multi-repo cross-search.
+- **How are hallucinated citations stopped?** `check` verifies cited paths were in retrieved context; `verify` validates paths/line ranges against the `files` table (`strict=True`) and falls back to `"I could not find this in the repository."` with `citations=[]`.
+- **Why verify before streaming tokens?** Showing unverified tokens breaks trust if `verify` later strips citations. Streaming real node `status` events gives live feedback while keeping output strictly grounded.
+- **What happens when quota runs out?** Pre-graph checks (`ip_daily`, `site_daily`) and `BudgetExceeded` / `AppError` handlers return degraded mode: top 5 matching chunks with citations and `degraded=true`, 0 LLM calls.
+- **Hardest bug fixed?** Silent DB fallback (`_USE_LOCAL_FALLBACK` sticky flag) + silent embedding fallback mixing vector dimensions. Both masked root causes in production until Turso/OpenRouter failed.
+- **How is non-deterministic output tested?** `LLM_PROVIDERS=fake` provides a deterministic offline provider for unit/e2e tests (`T1–T21`), while Tier A measures retrieval/routing with 0 LLM calls.
+- **Prompt injection from repo files?** Untrusted repo chunks are wrapped in `<repo_context>` tags with explicit system instructions to ignore embedded directives; verified in `T19` against the `logger.js` injection fixture.
+- **What breaks at 100 concurrent users?** Single-process in-memory rate-limit buckets, 3-repo LRU RAM cap (512 MB), and OpenRouter's 20 req/min account limit. Scale by moving rate limits to Redis, caching answers in Turso, and upgrading LLM tier.
+- **Why SSE not WebSockets, why `asyncio.to_thread`?** Ask is unidirectional request->stream over standard HTTP (works cleanly through Render/Vercel proxies with `: ping` heartbeats). `asyncio.to_thread` keeps FastAPI's event loop responsive while running sync `libsql_client`/LangGraph calls.
+- **What would you do with another month?** Run Tier B live judge evals, add incremental git-diff re-indexing, and move rate-limiting/LRU to Redis for multi-worker scaling.
 
-## Phase E Notes
-- **Simplified 7-Node Orchestrator:** `route (0) -> retrieve (0) -> grade (0) -> [rewrite (1)] -> synthesize (1) -> check (0) -> [regen (1)] -> verify (0)`. Typical 1–2 LLM calls, hard max 4.
-- **Honest Streaming:** Uses `graph.stream(stream_mode="updates")` so SSE `status` events reflect real node completions, and tokens stream only after `verify` confirms citations.
-- **Injection Defense:** Untrusted repo chunks are wrapped in `<repo_context>` tags with explicit system instructions to ignore directives inside them.
+## 5. Known Limitations
+- In-memory rate limiting and 3-repo LRU cache reset on container restart.
+- Render free tier sleeps after 15 min idle (~60s cold start).
+- Tier B live LLM faithfulness/citation-validity metrics are `TODO` until run with an `OPENROUTER_API_KEY`.
 
-## Phase F Notes
-- **Input & Clone Security:** `parse_github_url` rejects non-HTTPS, non-`github.com` hosts, userinfo (`@`), ports, queries, and extra path segments (`URL_INVALID`). `_clone_repo` enforces `CLONE_TIMEOUT_SEC=60` and `MAX_REPO_MB=50` (`CLONE_FAILED`) with `finally: safe_rmtree`.
-- **Prompt Injection Defense:** Tested with the injection fixture (`logger.js`): `<repo_context>` tags wrap all retrieved code and `PWNED_BY_INJECTION` is blocked.
-
-## Phase G Notes
-- **Verification Gate (`scripts/verify_all.py`):** Runs ruff, offline pytest (with `FakeLLM` & `fixed_embeddings`), golden validation, Tier A eval, secret scan, frontend Vite build (`VITE_BACKEND_URL=https://example.invalid`), Vitest, and `smoke.py`.
-- **CI (`.github/workflows/ci.yml`):** Mirrors the offline gate on push/PR (Tier B is never run in CI).
-
-## Phase T Notes
-- **Full Offline E2E Matrix (`scripts/e2e_local.py`):** Verified T1–T21 against real `uvicorn` processes with temp SQLite DBs and `LLM_PROVIDERS=fake`. All 21 checks passed (`docs/evidence/test_report.md`).
-- **Concurrency Sanity (T21):** 20 concurrent cached asks succeeded with 0 5xx errors and `p95=1496.1ms` (local, fake LLM, not production).
+## 6. Demo Script
+1. Open the Vercel URL (note the `"Waking the free server..."` banner if cold-starting).
+2. Click 1 of the 3 pre-indexed demo repos.
+3. Ask a cached sample question -> show live node status steps, grounded answer, and clickable `[path:start-end]` citation modal.
+4. Ask a new question (or show degraded mode if quota is exhausted) -> highlight `X-Request-ID` and `/readyz`.
