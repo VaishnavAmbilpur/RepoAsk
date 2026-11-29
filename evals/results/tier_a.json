@@ -1,0 +1,18 @@
+{
+  "recall_at_5": 0.9167,
+  "mrr": 0.6958,
+  "route_accuracy": 1.0,
+  "abstain_precision": 1.0,
+  "abstain_recall": 0.0,
+  "rows_evaluated": 28,
+  "answerable_top_scores": {
+    "min": 0.4308,
+    "max": 1.8437,
+    "mean": 1.0188
+  },
+  "unanswerable_top_scores": {
+    "min": 0.3797,
+    "max": 0.7341,
+    "mean": 0.476
+  }
+}

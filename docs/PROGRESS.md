@@ -12,7 +12,9 @@
   - Pinned `embed_model` and `embed_dim` per repo (`embeddings.py`, `ingest.py`, `ask.py`); `db.py` purges old untracked repos.
   - Added `app/llm.py` (`langgraph==1.2.22`, `langchain-openai==1.8.5`): budget guard, circuit breaker, retries, `structured()`, `fake` provider.
   - Added per-IP daily limits (`ip_usage`) with `X-Admin-Token` bypass and degraded answers on limit/LLM failure. Gate: 4 passed.
-- [ ] Phase C: Evals (free first)
+- [x] Phase C: Evals (free first)
+  - Created 2 synthetic fixtures (10 files each, 1 with prompt injection), `evals/loader.py`, 28-row `golden.jsonl`, `validate_golden.py`, `metrics.py`, `run_tier_a.py`, `run_tier_b.py`.
+  - Baseline Tier A: recall@5=0.9167, MRR=0.6958, route_acc=1.0000, abstain_recall=0.0000. Set `thresholds.json` to baseline - 0.03.
 - [ ] Phase D: Retrieval, proven by Tier A
 - [ ] Phase E: Simplified orchestrator
 - [ ] Phase F: Security-lite

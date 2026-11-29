@@ -9,3 +9,7 @@
 - **Embedding Pinning:** Removed silent cloud-to-local fallback. Each repo stores `embed_model` and `embed_dim`; dimension mismatch raises `EMBED_MISMATCH`, and unavailable embedding providers fall back to BM25-only.
 - **Unified LLM Gateway (`app/llm.py`):** Enforces `LLM_DAILY_BUDGET` (default 40), per-model circuit breaker (2 failures -> 10m cooldown), retries only on 429/5xx/timeouts, and a deterministic `fake` provider for offline testing.
 - **Graceful Degradation & Quotas:** Exhausted IP daily quota (`ip_daily`), site budget (`site_daily`), or LLM failures return top retrieved chunks with citations and `degraded=true` instead of 500s.
+
+## Phase C Notes
+- **Offline Evaluation Harness:** Built 2 synthetic repos (`fastapi_service`, `express_api`) and a 28-row `golden.jsonl` (lookup, explain, cross_file, catalog, unanswerable, injection) validated against actual fixture paths.
+- **Tier A Gate (Zero LLM Calls):** Baseline achieved `recall@5=0.9167`, `MRR=0.6958`, `route_accuracy=1.0000`, `abstain_recall=0.0000` (before abstention threshold).
