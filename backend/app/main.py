@@ -8,6 +8,7 @@ FAILS WHEN: A new endpoint is added but not covered by error handlers or rate li
 """
 
 import hashlib
+import hmac
 import json
 import logging
 import os
@@ -30,6 +31,7 @@ from pydantic import BaseModel
 from app.db import get_db, init_db, _is_production
 from app.errors import AppError, ErrorCode
 from app.ingest import ingest_repository
+from app.llm import check_budget_remaining
 
 load_dotenv(override=False)
 
@@ -114,6 +116,89 @@ def _cache_store(repo_id: str, qhash: str, answer: dict) -> None:
         client.close()
     except Exception as exc:
         logger.warning("cache_store_failed reason=%s", exc)
+
+
+# ── Per-IP daily usage limits ───────────────────────────────────────────────
+
+def _daily_salt() -> str:
+    from datetime import datetime, timezone
+    return datetime.now(timezone.utc).strftime("%Y-%m-%d")
+
+
+def _ip_hash(ip: str) -> str:
+    return hashlib.sha256(f"{ip}:{_daily_salt()}".encode()).hexdigest()[:16]
+
+
+def _is_admin(request: Request) -> bool:
+    expected = os.getenv("ADMIN_TOKEN", "")
+    provided = request.headers.get("x-admin-token", "")
+    if not expected or not provided:
+        return False
+    return hmac.compare_digest(provided, expected)
+
+
+def _get_ip_counts(ip_h: str) -> tuple[int, int]:
+    day = _daily_salt()
+    client = get_db()
+    try:
+        rows = client.execute(
+            "SELECT fresh_count, index_count FROM ip_usage WHERE day = ? AND ip_hash = ?",
+            [day, ip_h],
+        ).rows
+        if rows:
+            return int(rows[0][0]), int(rows[0][1])
+        return 0, 0
+    finally:
+        client.close()
+
+
+def _increment_ip_count(ip_h: str, field: str) -> None:
+    day = _daily_salt()
+    client = get_db()
+    try:
+        rows = client.execute(
+            "SELECT fresh_count, index_count FROM ip_usage WHERE day = ? AND ip_hash = ?",
+            [day, ip_h],
+        ).rows
+        if rows:
+            client.execute(
+                f"UPDATE ip_usage SET {field} = {field} + 1 WHERE day = ? AND ip_hash = ?",
+                [day, ip_h],
+            )
+        else:
+            f_val = 1 if field == "fresh_count" else 0
+            i_val = 1 if field == "index_count" else 0
+            client.execute(
+                "INSERT INTO ip_usage (day, ip_hash, fresh_count, index_count) VALUES (?, ?, ?, ?)",
+                [day, ip_h, f_val, i_val],
+            )
+    finally:
+        client.close()
+
+
+def _degraded_limit_response(repo_id: str, question: str, limit_reason: str, degraded_reason: str) -> dict:
+    from app.ask import search_code
+    chunks = search_code(repo_id, question, top_k=5)
+    citations = [
+        {"path": c["path"], "start_line": c["start_line"], "end_line": c["end_line"]}
+        for c in chunks
+    ]
+    bullets = "\n".join(f"- [{c['path']}:{c['start_line']}-{c['end_line']}]" for c in chunks)
+    ans = (
+        f"# Relevant Repository Files (Degraded Mode)\n\n"
+        f"> **Notice:** Limit reached (`{limit_reason}`). Showing top matching files:\n\n"
+        f"{bullets}\n"
+    )
+    return {
+        "answer": ans,
+        "citations": citations,
+        "retrieved_chunks": [{"path": c["path"], "lines": f"{c['start_line']}-{c['end_line']}"} for c in chunks],
+        "verified_files_count": len(citations),
+        "degraded": True,
+        "degraded_reason": degraded_reason,
+        "limit_reason": limit_reason,
+        "llm_calls": 0,
+    }
 
 
 # ── Lifespan ─────────────────────────────────────────────────────────────────
@@ -332,10 +417,19 @@ def list_repositories():
 
 @app.post(f"{API}/repos")
 @app.post("/api/repos")
-def index_repo(req: RepoRequest):
+def index_repo(req: RepoRequest, request: Request):
     """Clones, chunks, embeds, and indexes any GitHub repository."""
+    ip_h = _ip_hash(_get_client_ip(request))
+    is_admin = _is_admin(request)
+    index_limit = int(os.getenv("INDEX_PER_IP_PER_DAY", "3"))
+    if not is_admin:
+        _, idx_cnt = _get_ip_counts(ip_h)
+        if idx_cnt >= index_limit:
+            raise AppError(ErrorCode.RATE_LIMITED, f"Daily index limit ({index_limit}) reached for this IP")
     try:
         result = ingest_repository(req.url)
+        if not is_admin:
+            _increment_ip_count(ip_h, "index_count")
         return {"status": "success", "data": result}
     except AppError:
         raise
@@ -417,6 +511,24 @@ async def ask_stream(repo_id: str, req: AskRequest, request: Request):
                 })
                 return
 
+            # Check IP allowance and site budget BEFORE the graph
+            ip_h = _ip_hash(_get_client_ip(request))
+            is_admin = _is_admin(request)
+            fresh_limit = int(os.getenv("FRESH_PER_IP_PER_DAY", "5"))
+
+            pre_limit_result = None
+            if not is_admin:
+                fresh_cnt, _ = _get_ip_counts(ip_h)
+                if fresh_cnt >= fresh_limit:
+                    pre_limit_result = _degraded_limit_response(
+                        repo_id, req.question, "ip_daily", ErrorCode.RATE_LIMITED.value
+                    )
+
+            if pre_limit_result is None and not check_budget_remaining():
+                pre_limit_result = _degraded_limit_response(
+                    repo_id, req.question, "site_daily", ErrorCode.LLM_BUDGET.value
+                )
+
             # Stage 1: Searching the repo
             yield sse("status", {
                 "step": 1,
@@ -425,18 +537,27 @@ async def ask_stream(repo_id: str, req: AskRequest, request: Request):
                 "state": "active"
             })
 
-            # Import and run the graph
-            from app.ask import ask_repo
-            ask_task = asyncio.create_task(
-                asyncio.to_thread(ask_repo, repo_id, req.question, req.conversation_id)
-            )
+            if pre_limit_result is not None:
+                result = pre_limit_result
+            else:
+                from app.ask import ask_repo
+                ask_task = asyncio.create_task(
+                    asyncio.to_thread(ask_repo, repo_id, req.question, req.conversation_id)
+                )
 
-            while not ask_task.done():
-                await asyncio.sleep(2.5)
-                if not ask_task.done():
-                    yield ": ping\n\n"
+                while not ask_task.done():
+                    await asyncio.sleep(2.5)
+                    if not ask_task.done():
+                        yield ": ping\n\n"
 
-            result = await ask_task
+                result = await ask_task
+                if (
+                    not is_admin
+                    and result.get("llm_calls", 0) > 0
+                    and not result.get("degraded")
+                    and not result.get("abstain")
+                ):
+                    _increment_ip_count(ip_h, "fresh_count")
             if isinstance(result, dict) and result.get("error_code"):
                 # Degraded answer from graph
                 pass
@@ -476,8 +597,9 @@ async def ask_stream(repo_id: str, req: AskRequest, request: Request):
             for citation in citations:
                 yield sse("citation", citation)
 
-            # Cache the result
-            _cache_store(repo_id, qhash, result)
+            # Cache the result (never cache degraded answers)
+            if not result.get("degraded"):
+                _cache_store(repo_id, qhash, result)
 
             # Degraded info
             done_data: dict[str, Any] = {

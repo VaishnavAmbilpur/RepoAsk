@@ -3,7 +3,8 @@ import re
 import json
 import numpy as np
 from rank_bm25 import BM25Okapi
-from app.embeddings import embed_query
+from app.embeddings import embed_query, get_embed_provider
+from app.errors import AppError, ErrorCode
 from app.db import get_db
 OPENROUTER_API_KEY = os.getenv("OPENROUTER_API_KEY", "")
 OPENROUTER_MODEL = os.getenv("OPENROUTER_MODEL", "nvidia/nemotron-3-ultra-550b-a55b:free")
@@ -143,17 +144,30 @@ def search_code(repo_id: str, query: str, top_k: int = 10) -> list:
 
     # Otherwise execute Track A (Local Hybrid Search)
     client = get_db()
-    
-    # 1. Embed query
-    query_vector = embed_query(query)
-    
+
+    # Check pinned embedding model for this repo
+    repo_meta = client.execute(
+        "SELECT embed_model, embed_dim FROM repositories WHERE id = ?", [repo_id]
+    ).rows
+    stored_spec = repo_meta[0][0] if repo_meta and repo_meta[0][0] else None
+    stored_dim = repo_meta[0][1] if repo_meta and repo_meta[0][1] else None
+
+    prov, model_name = (stored_spec.split(":", 1) if stored_spec and ":" in stored_spec else (get_embed_provider(), None))
+
+    # 1. Embed query (fall back to BM25-only if embedding provider is unavailable)
+    query_vector = None
+    try:
+        query_vector = embed_query(query, provider=prov, model_name=model_name)
+    except AppError:
+        query_vector = None
+
     # 2. Fetch chunks for this repo
     result = client.execute(
         "SELECT id, path, start_line, end_line, content, embedding FROM chunks WHERE repo_id = ?",
         [repo_id]
     )
     client.close()
-    
+
     if not result.rows:
         return []
 
@@ -164,7 +178,18 @@ def search_code(repo_id: str, query: str, top_k: int = 10) -> list:
         chunk_id, path, start_line, end_line, content, emb_str = row
         tokens = re.findall(r'[a-zA-Z0-9_\-\./]+', f"{path} {content}".lower())
         tokenized_corpus.append(tokens)
-        chunk_rows.append((chunk_id, path, start_line, end_line, content, json.loads(emb_str)))
+        vec = json.loads(emb_str)
+        if query_vector is not None and len(vec) != len(query_vector):
+            raise AppError(
+                ErrorCode.EMBED_MISMATCH,
+                f"Chunk embedding dim {len(vec)} != query dim {len(query_vector)}",
+            )
+        if stored_dim and len(vec) != int(stored_dim):
+            raise AppError(
+                ErrorCode.EMBED_MISMATCH,
+                f"Chunk embedding dim {len(vec)} != repo dim {stored_dim}",
+            )
+        chunk_rows.append((chunk_id, path, start_line, end_line, content, vec))
 
     bm25 = BM25Okapi(tokenized_corpus)
     query_tokens = re.findall(r'[a-zA-Z0-9_\-\./]+', query.lower())
@@ -173,17 +198,18 @@ def search_code(repo_id: str, query: str, top_k: int = 10) -> list:
 
     q_low = query.lower()
     is_overview_query = any(w in q_low for w in [
-        "what is", "about", "project", "explain", "overview", "describe", 
+        "what is", "about", "project", "explain", "overview", "describe",
         "purpose", "summary", "how it works", "architecture", "what does"
     ])
 
     scored_chunks = []
     for idx, (chunk_id, path, start_line, end_line, content, chunk_vec) in enumerate(chunk_rows):
-        vec_score = cosine_similarity(query_vector, chunk_vec)
         norm_bm25 = bm25_scores[idx] / max_bm25
-
-        # 60% semantic similarity + 40% BM25 keyword matching
-        score = (0.60 * vec_score) + (0.40 * norm_bm25)
+        if query_vector is not None:
+            vec_score = cosine_similarity(query_vector, chunk_vec)
+            score = (0.60 * vec_score) + (0.40 * norm_bm25)
+        else:
+            score = float(norm_bm25)
         
         # Penalize ultra-short chunks
         if len(content.strip()) < 30:

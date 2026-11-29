@@ -8,7 +8,10 @@
   - Added `app/errors.py`, request-id middleware, CORS from `FRONTEND_ORIGIN`, IP rate limiting, answer cache, `/readyz`.
   - Enforced Turso in production (`ENV=production` or `RENDER`); added `render.yaml`, `warm_models.py`, `preflight.py`, `smoke.py`, `TROUBLESHOOTING.md`.
   - Frontend: `ApiError`, waking banner (>5s), localhost-in-prod banner. Gate: 7 passed, `smoke.py` PASS.
-- [ ] Phase B: Embedding pin and one LLM layer
+- [x] Phase B: Embedding pin and one LLM layer
+  - Pinned `embed_model` and `embed_dim` per repo (`embeddings.py`, `ingest.py`, `ask.py`); `db.py` purges old untracked repos.
+  - Added `app/llm.py` (`langgraph==1.2.22`, `langchain-openai==1.8.5`): budget guard, circuit breaker, retries, `structured()`, `fake` provider.
+  - Added per-IP daily limits (`ip_usage`) with `X-Admin-Token` bypass and degraded answers on limit/LLM failure. Gate: 4 passed.
 - [ ] Phase C: Evals (free first)
 - [ ] Phase D: Retrieval, proven by Tier A
 - [ ] Phase E: Simplified orchestrator

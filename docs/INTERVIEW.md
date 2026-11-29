@@ -4,3 +4,8 @@
 - **Diagnosability:** Every error returns `{"error":{"code","message","hint","request_id"}}` with `X-Request-ID` header and structured `key=value` logs.
 - **Persistent DB:** Production (`ENV=production` or `RENDER`) fails fast at startup if `TURSO_DATABASE_URL` is not `libsql://` or `https://` or if `TURSO_AUTH_TOKEN` is missing—eliminating silent local-file fallback on Render's ephemeral disk.
 - **Deploy:** `render.yaml` uses Native Python 3.12 + `uv sync --locked --no-dev` + `warm_models.py`; frontend uses `npm` and bakes `VITE_BACKEND_URL` at build time with a runtime warning if `localhost` leaks into production.
+
+## Phase B Notes
+- **Embedding Pinning:** Removed silent cloud-to-local fallback. Each repo stores `embed_model` and `embed_dim`; dimension mismatch raises `EMBED_MISMATCH`, and unavailable embedding providers fall back to BM25-only.
+- **Unified LLM Gateway (`app/llm.py`):** Enforces `LLM_DAILY_BUDGET` (default 40), per-model circuit breaker (2 failures -> 10m cooldown), retries only on 429/5xx/timeouts, and a deterministic `fake` provider for offline testing.
+- **Graceful Degradation & Quotas:** Exhausted IP daily quota (`ip_daily`), site budget (`site_daily`), or LLM failures return top retrieved chunks with citations and `degraded=true` instead of 500s.

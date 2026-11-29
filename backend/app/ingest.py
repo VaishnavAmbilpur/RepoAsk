@@ -7,7 +7,7 @@ import tempfile
 import git
 from pathlib import Path
 from langchain_text_splitters import Language, RecursiveCharacterTextSplitter
-from app.embeddings import embed_texts
+from app.embeddings import embed_texts, get_embed_provider, get_embed_spec
 from app.db import get_db, init_db
 
 def parse_github_url(url: str):
@@ -269,7 +269,14 @@ def ingest_repository(repo_url: str, storage_dir: str | Path | None = None) -> d
             chunks_to_insert = balanced_chunks[:max_chunks]
 
         texts = [c["content"] for c in chunks_to_insert]
-        embeddings = embed_texts(texts)
+        provider = get_embed_provider()
+        embed_model, expected_dim = get_embed_spec(provider)
+        embeddings = embed_texts(texts, provider=provider, model_name=embed_model)
+        actual_dim = len(embeddings[0]) if embeddings else expected_dim
+        client.execute(
+            "UPDATE repositories SET embed_model = ?, embed_dim = ? WHERE id = ?",
+            [f"{provider}:{embed_model}", actual_dim, repo_id],
+        )
         
         batch_statements = []
         for chunk, emb in zip(chunks_to_insert, embeddings):

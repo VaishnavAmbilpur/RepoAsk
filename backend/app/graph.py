@@ -14,12 +14,12 @@ import json
 import httpx
 from dotenv import load_dotenv
 from langchain_core.messages import SystemMessage, HumanMessage, BaseMessage
-from langchain_openai import ChatOpenAI
 from langgraph.graph import StateGraph, START, END
 from langgraph.checkpoint.memory import MemorySaver
 
 from app.db import get_db
-from app.tracing import RepoAskCallbackHandler
+from app.errors import AppError
+from app.llm import BudgetExceeded, call_llm, get_request_stats, reset_request_stats
 
 load_dotenv(override=False)
 
@@ -36,92 +36,14 @@ class RepoAskState(TypedDict, total=False):
     citations: List[Dict[str, Any]]
     verified_files_count: int
     retrieval_hops: int
+    degraded: bool
+    degraded_reason: str
     status_updates: List[Dict[str, Any]]
 
 
-# ── Configuration & Models ───────────────────────────────────────────────────
-
-OPENROUTER_API_KEY = os.getenv("OPENROUTER_API_KEY", "")
-OPENROUTER_MODEL = os.getenv("OPENROUTER_MODEL", "nvidia/nemotron-3-ultra-550b-a55b:free")
-
-FALLBACK_MODELS = [
-    OPENROUTER_MODEL,
-    "nvidia/nemotron-3-ultra-550b-a55b:free",
-    "baidu/ernie-5.5-flash-preview:free",
-    "particle-ai/particle-1:free",
-]
-
-
-def get_openrouter_llm(streaming: bool = False):
-    """Instantiates ChatOpenAI configured for OpenRouter with automatic model fallback."""
-    api_key = os.getenv("OPENROUTER_API_KEY", "")
-    if not api_key:
-        return None
-
-    headers = {
-        "HTTP-Referer": "http://localhost:5173",
-        "X-Title": "RepoAsk",
-    }
-
-    seen = set()
-    models_to_try = []
-    default_model = os.getenv("OPENROUTER_MODEL", "nvidia/nemotron-3-ultra-550b-a55b:free")
-    for m in [default_model] + FALLBACK_MODELS:
-        if m and m not in seen:
-            seen.add(m)
-            models_to_try.append(m)
-
-    if not models_to_try:
-        models_to_try = ["nvidia/nemotron-3-ultra-550b-a55b:free"]
-
-    primary_model = models_to_try[0]
-    tracer = RepoAskCallbackHandler()
-    primary_llm = ChatOpenAI(
-        base_url="https://openrouter.ai/api/v1",
-        api_key=api_key,
-        model=primary_model,
-        temperature=0.2,
-        max_tokens=1600,
-        streaming=streaming,
-        request_timeout=15,
-        default_headers=headers,
-        callbacks=[tracer],
-    )
-
-    if len(models_to_try) > 1:
-        fallbacks = [
-            ChatOpenAI(
-                base_url="https://openrouter.ai/api/v1",
-                api_key=api_key,
-                model=m,
-                temperature=0.2,
-                max_tokens=1600,
-                streaming=streaming,
-                request_timeout=15,
-                default_headers=headers,
-                callbacks=[tracer],
-            )
-            for m in models_to_try[1:]
-        ]
-        return primary_llm.with_fallbacks(fallbacks)
-
-    return primary_llm
-
-
 def _call_llm_gateway(messages: List[BaseMessage]) -> str:
-    """Invokes OpenRouter via LangChain ChatOpenAI with automated multi-model fallback."""
-    llm = get_openrouter_llm(streaming=False)
-    if not llm:
-        return ""
-
-    try:
-        response = llm.invoke(messages)
-        if hasattr(response, "content") and response.content:
-            return response.content.strip()
-    except Exception as e:
-        print(f"[RepoAsk LLM Gateway Error]: {e}")
-
-    return ""
+    """Invokes unified LLM gateway (raises BudgetExceeded or AppError on failure)."""
+    return call_llm(messages)
 
 
 # ── Node 1: Retrieve ──────────────────────────────────────────────────────────
@@ -399,7 +321,29 @@ def synthesize_node(state: RepoAskState) -> Dict[str, Any]:
 
     messages = [sys_msg, usr_msg]
 
-    raw_answer = _call_llm_gateway(messages)
+    try:
+        raw_answer = _call_llm_gateway(messages)
+    except (BudgetExceeded, AppError) as exc:
+        degraded_citations = [
+            {"path": c["path"], "start_line": c["start_line"], "end_line": c["end_line"]}
+            for c in chunks[:5]
+        ]
+        bullet_lines = "\n".join(
+            f"- [{c['path']}:{c['start_line']}-{c['end_line']}]" for c in chunks[:5]
+        )
+        degraded_text = (
+            f"# Relevant Repository Files (Degraded Mode)\n\n"
+            f"> **Notice:** LLM synthesis unavailable (`{exc.code.value}`). Showing top matching files:\n\n"
+            f"{bullet_lines}\n"
+        )
+        return {
+            "raw_answer": degraded_text,
+            "clean_answer": degraded_text,
+            "citations": degraded_citations,
+            "degraded": True,
+            "degraded_reason": exc.code.value,
+        }
+
     if not raw_answer:
         first_chunk = chunks[0]
         if needs_flowchart:
@@ -506,66 +450,9 @@ def build_repoask_graph():
 repoask_graph = build_repoask_graph()
 
 
-async def astream_repoask_tokens(repo_id: str, question: str, context_text: str, repo_name: str, needs_flowchart: bool):
-    """Asynchronously streams generated tokens directly from OpenRouter via LangChain ChatOpenAI."""
-    llm = get_openrouter_llm(streaming=True)
-    if not llm:
-        return
-
-    system_prompt = (
-        "You are RepoAsk. You answer questions about one GitHub repository.\n\n"
-        f"REPOSITORY: {repo_name}, branch main\n\n"
-        "GROUND RULES\n"
-        "1. Use only the retrieved context. Do not guess.\n"
-        "2. If the context does not contain the answer, write: 'I could not find this in the repository.' Then suggest one better question.\n"
-        "3. Never show code. No code blocks, no snippets, no line numbers.\n"
-        "4. File and folder names are allowed. Explain what each one does in plain words.\n"
-        "5. Make sure each statement is true according to the context. Remove all other statements.\n\n"
-        "WRITING STYLE: ASD-STE100 (Simplified Technical English)\n"
-        "Apply these rules to all text: paragraphs, bullets, table cells, and diagram labels.\n"
-        "1. Write short sentences. Use a maximum of 20 words for instructions. Use a maximum of 25 words for descriptions.\n"
-        "2. Use one idea in each sentence. Use one topic in each paragraph. Use a maximum of 6 sentences in each paragraph.\n"
-        "3. Use the active voice. Write 'The guard checks the token.' Do not write 'The token is checked by the guard.'\n"
-        "4. Use only simple tenses: simple present, simple past, simple future. Do not use perfect or -ing tenses.\n"
-        "5. Always use the articles 'the', 'a', and 'an'.\n"
-        "6. Use one word for one meaning. Use the same word for the same thing every time. Do not use synonyms for variety.\n"
-        "7. Use simple words: use (not utilize), make sure (not ensure), start (not initiate), stop (not terminate), need (not require), help (not assist), show (not illustrate), send (not transmit), before / after (not prior to / subsequent to).\n"
-        "8. Do not use idioms, slang, jokes, or figurative language.\n"
-        "9. Do not use contractions.\n"
-        "10. Use 'must' for a fixed rule. Use 'can' for something that is possible.\n"
-        "11. Write numbers as numerals (for example, 6, not six).\n"
-        "12. Technical names (file names, folder names) are allowed. Explain each in plain words.\n"
-        "13. In steps, use the imperative.\n\n"
-        "BALANCE: TEXT AND VISUALS\n"
-        "- Write about 80% text (in STE). Use about 20% for diagrams and tables.\n"
-        "- Maximum 1 diagram (flowchart TD or sequenceDiagram).\n\n"
-        "OUTPUT FORMAT (valid Markdown only)\n\n"
-        "# {Title, max 8 words}\n\n"
-        "> **Short answer:** {1 or 2 sentences.}\n\n"
-        "## {Section}\n\n"
-        "## Sources\n"
-        "- [path/to/file](https://github.com/repo/blob/main/path) - {description}\n"
-    )
-
-    flowchart_instruction = (
-        "\n\nFLOWCHART REQUIREMENT: This question asks about a flow or process. "
-        "Include a Mermaid flowchart (```mermaid\nflowchart TD\n...\n```) in the '## How it works' section."
-        if needs_flowchart else ""
-    )
-
-    user_prompt = f"Retrieved context:\n{context_text}\n\nQuestion: {question}{flowchart_instruction}"
-    messages = [SystemMessage(content=system_prompt), HumanMessage(content=user_prompt)]
-
-    try:
-        async for chunk in llm.astream(messages):
-            if hasattr(chunk, "content") and chunk.content:
-                yield chunk.content
-    except Exception as e:
-        print(f"[RepoAsk Streaming Error]: {e}")
-
-
 def run_repoask_graph(repo_id: str, question: str, conversation_id: Optional[str] = None) -> Dict[str, Any]:
     """Executes the compiled LangGraph workflow end-to-end with thread state persistence."""
+    reset_request_stats()
     thread_key = conversation_id or repo_id
     config = {"configurable": {"thread_id": thread_key}}
 
@@ -579,6 +466,8 @@ def run_repoask_graph(repo_id: str, question: str, conversation_id: Optional[str
         "clean_answer": "",
         "citations": [],
         "verified_files_count": 0,
+        "degraded": False,
+        "degraded_reason": "",
         "status_updates": [],
     }
 
@@ -586,10 +475,14 @@ def run_repoask_graph(repo_id: str, question: str, conversation_id: Optional[str
 
     chunks = final_state.get("retrieved_chunks", [])
     citations = final_state.get("citations", [])
+    stats = get_request_stats()
 
     return {
         "answer": final_state.get("clean_answer", ""),
         "citations": citations,
         "retrieved_chunks": [{"path": c["path"], "lines": f"{c['start_line']}-{c['end_line']}"} for c in chunks],
-        "verified_files_count": final_state.get("verified_files_count", len(citations) or 1)
+        "verified_files_count": final_state.get("verified_files_count", len(citations) or 1),
+        "degraded": bool(final_state.get("degraded", False)),
+        "degraded_reason": final_state.get("degraded_reason", ""),
+        "llm_calls": int(stats.get("calls", 0)),
     }

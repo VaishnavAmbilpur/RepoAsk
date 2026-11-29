@@ -157,6 +157,7 @@ export default function AnswerView() {
   const [activeHistoryIndex, setActiveHistoryIndex] = useState(-1);
   const [copyFeedback, setCopyFeedback] = useState(false);
   const [streamError, setStreamError] = useState(null);
+  const [degradedReason, setDegradedReason] = useState('');
 
   // Status steps state for thinking screen
   const [step1Done, setStep1Done] = useState(false);
@@ -227,9 +228,11 @@ export default function AnswerView() {
         accCitations.push(c);
         setCitations([...accCitations]);
       },
-      onDone: () => {
+      onDone: (data) => {
         setIsAsking(false);
         abortStreamRef.current = null;
+        if (data?.degraded) setDegradedReason(data.limit_reason || data.degraded_reason || 'degraded');
+        else setDegradedReason('');
         const item = { question: q, answer: acc, citations: accCitations };
         setHistory((prev) => {
           const updated = [...prev, item];
@@ -506,6 +509,13 @@ export default function AnswerView() {
                 >
                   Retry Question
                 </button>
+              </div>
+            )}
+
+            {/* Degraded Mode Banner */}
+            {degradedReason && !isAsking && (
+              <div className="mb-4 px-4 py-2 rounded-lg bg-[#2A2013] border border-[#FBBF24]/40 text-xs text-[#FDE68A]">
+                Degraded mode ({degradedReason}): showing top matching files without LLM synthesis.
               </div>
             )}
 
