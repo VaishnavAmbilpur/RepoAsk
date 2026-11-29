@@ -290,8 +290,8 @@ def ingest_repository(repo_url: str, storage_dir: str | Path | None = None) -> d
 
         if total_files == 0:
             safe_rmtree(str(clone_path))
-        client.close()
-        raise ValueError(f"No readable code or text files found in {clean_url}.")
+            client.close()
+            raise ValueError(f"No readable code or text files found in {clean_url}.")
 
         # Batch insert files in fast bulk operations (max 40 statements per HTTP call to Turso)
         if files_to_insert:
