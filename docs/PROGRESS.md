@@ -23,7 +23,9 @@
   - Replaced graph with 7-node flow (`route->retrieve->grade->[rewrite]->synthesize->check->[regen]->verify`), `MAX_REWRITES=1`, `MAX_REGEN=1`.
   - Strict citation gate (`strict=True`), `<repo_context>` injection wrapper, honest SSE node streaming (`stream_mode="updates"`).
   - Gate: 11 passed, Tier A PASS (R@5=0.9167, MRR=0.7479, route_acc=1.0000).
-- [ ] Phase F: Security-lite
+- [x] Phase F: Security-lite
+  - Enforced strict `https://github.com/owner/repo` validation (`URL_INVALID`) and 60s timeout + `MAX_REPO_MB=50` cap (`CLONE_FAILED`) with guaranteed temp cleanup.
+  - Verified `<repo_context>` injection wrapper, no secrets logged in startup banner, and no `*` CORS in production. Gate: 22 passed.
 - [ ] Phase G: Tests, CI and the verify script
 - [ ] Phase T: Test everything (automated, offline)
 - [ ] Phase H: Showcase, deploy handoff, final report

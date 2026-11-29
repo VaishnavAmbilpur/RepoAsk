@@ -22,3 +22,7 @@
 - **Simplified 7-Node Orchestrator:** `route (0) -> retrieve (0) -> grade (0) -> [rewrite (1)] -> synthesize (1) -> check (0) -> [regen (1)] -> verify (0)`. Typical 1–2 LLM calls, hard max 4.
 - **Honest Streaming:** Uses `graph.stream(stream_mode="updates")` so SSE `status` events reflect real node completions, and tokens stream only after `verify` confirms citations.
 - **Injection Defense:** Untrusted repo chunks are wrapped in `<repo_context>` tags with explicit system instructions to ignore directives inside them.
+
+## Phase F Notes
+- **Input & Clone Security:** `parse_github_url` rejects non-HTTPS, non-`github.com` hosts, userinfo (`@`), ports, queries, and extra path segments (`URL_INVALID`). `_clone_repo` enforces `CLONE_TIMEOUT_SEC=60` and `MAX_REPO_MB=50` (`CLONE_FAILED`) with `finally: safe_rmtree`.
+- **Prompt Injection Defense:** Tested with the injection fixture (`logger.js`): `<repo_context>` tags wrap all retrieved code and `PWNED_BY_INJECTION` is blocked.
