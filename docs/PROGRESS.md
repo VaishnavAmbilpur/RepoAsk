@@ -34,4 +34,7 @@
   - Added `scripts/e2e_local.py` and `scripts/test_deployed.py`. All 21 rows (T1-T21) PASS in `docs/evidence/test_report.md`.
   - T21 concurrency p95: 1496.1ms (local, fake LLM, not production).
   - `test_deployed.py`: not run (no `BACKEND_URL` / `FRONTEND_URL` set in env).
-- [ ] Phase H: Showcase, deploy handoff, final report
+- [x] Phase H: Showcase, deploy handoff, final report
+  - Updated `README.md`, `docs/RESULTS.md`, `docs/INTERVIEW.md`, and `docs/TROUBLESHOOTING.md`.
+  - Added `DEPLOY.md`, `.githooks/pre-push`, `scripts/prepush.py`, `scripts/seed_demo.py`, `scripts/demo_repos.json`, and `.github/workflows/post-deploy-check.yml`.
+  - Made `verify_all.py`, `smoke.py`, `e2e_local.py`, and `prepush.py` bounded and observable; full `verify_all.py` passed (9/9 steps, 138.31s).
