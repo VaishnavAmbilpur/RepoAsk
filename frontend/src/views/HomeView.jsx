@@ -109,7 +109,10 @@ export default function HomeView() {
       clearTimeout(s3);
       clearTimeout(s4);
       setIsReading(false);
-      setErrorMessage(err.message || 'Failed to index repository. Please verify the URL.');
+      const parts = [err.message || 'Failed to index repository.'];
+      if (err.hint) parts.push(err.hint);
+      if (err.requestId) parts.push(`ref: ${err.requestId}`);
+      setErrorMessage(parts.join(' — '));
     }
   };
 

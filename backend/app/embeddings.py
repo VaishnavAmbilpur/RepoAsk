@@ -1,92 +1,132 @@
-import os
+"""
+Embedding generation with per-repository model pinning.
+
+WHAT: Generates text embeddings using local FastEmbed (default) or OpenRouter.
+WHY: Prevents silent cloud-to-local fallback that mixes incompatible vector spaces.
+ALTERNATIVE REJECTED: Always calling OpenRouter and falling back on 429 — mixes dimensions.
+FAILS WHEN: The configured provider is unavailable or stored repo dimensions mismatch.
+"""
+
 import gc
+import logging
+import os
+
 import httpx
 
-_embedding_instance = None
+from app.errors import AppError, ErrorCode
 
-OPENROUTER_EMBED_MODELS = [
-    "nvidia/nemotron-3.5-embed-1b:free",
-    "nvidia/nemotron-3-embed-1b:free",
-    "baai/bge-small-en-v1.5",
-]
+logger = logging.getLogger("repoask.embeddings")
 
-def _openrouter_embed(texts: list[str]) -> list[list[float]] | None:
-    """Attempts to generate embeddings via OpenRouter API (0 MB local RAM usage)."""
+DEFAULT_LOCAL_MODEL = "BAAI/bge-small-en-v1.5"
+DEFAULT_LOCAL_DIM = 384
+DEFAULT_CLOUD_MODEL = "nvidia/nemotron-3.5-embed-1b:free"
+DEFAULT_CLOUD_DIM = 1024
+
+_embedding_instances: dict[str, object] = {}
+
+
+def get_embed_provider() -> str:
+    return os.getenv("EMBED_PROVIDER", "local").strip().lower()
+
+
+def get_embed_spec(provider: str | None = None, model_name: str | None = None) -> tuple[str, int]:
+    """Return (model_name, expected_dim) for the given or configured provider."""
+    prov = (provider or get_embed_provider()).lower()
+    if prov == "openrouter":
+        m = model_name or os.getenv("OPENROUTER_EMBED_MODEL", DEFAULT_CLOUD_MODEL)
+        dim = int(os.getenv("OPENROUTER_EMBED_DIM", str(DEFAULT_CLOUD_DIM)))
+        return m, dim
+    m = model_name or os.getenv("EMBED_MODEL", DEFAULT_LOCAL_MODEL)
+    dim = int(os.getenv("EMBED_DIM", str(DEFAULT_LOCAL_DIM)))
+    return m, dim
+
+
+def _openrouter_embed(texts: list[str], model: str) -> list[list[float]]:
+    """Generate embeddings via OpenRouter API. Raises AppError on failure (no silent fallback)."""
     api_key = os.getenv("OPENROUTER_API_KEY", "")
     if not api_key:
-        return None
+        raise AppError(ErrorCode.LLM_AUTH, "OPENROUTER_API_KEY is required for openrouter embeddings")
 
-    all_embeddings = []
+    all_embeddings: list[list[float]] = []
     chunk_batch = 20
 
     for i in range(0, len(texts), chunk_batch):
-        batch = texts[i:i + chunk_batch]
-        success = False
-        for model in OPENROUTER_EMBED_MODELS:
-            try:
-                res = httpx.post(
-                    "https://openrouter.ai/api/v1/embeddings",
-                    headers={
-                        "Authorization": f"Bearer {api_key}",
-                        "HTTP-Referer": "https://repoask.app",
-                        "X-Title": "RepoAsk",
-                        "Content-Type": "application/json",
-                    },
-                    json={"model": model, "input": batch},
-                    timeout=25.0,
-                )
-                if res.status_code == 200:
-                    data = res.json().get("data", [])
-                    data.sort(key=lambda x: x.get("index", 0))
-                    all_embeddings.extend([item["embedding"] for item in data])
-                    success = True
-                    break
-            except Exception:
-                continue
+        batch = texts[i : i + chunk_batch]
+        try:
+            res = httpx.post(
+                "https://openrouter.ai/api/v1/embeddings",
+                headers={
+                    "Authorization": f"Bearer {api_key}",
+                    "HTTP-Referer": "https://repoask.app",
+                    "X-Title": "RepoAsk",
+                    "Content-Type": "application/json",
+                },
+                json={"model": model, "input": batch},
+                timeout=25.0,
+            )
+        except httpx.TimeoutException as exc:
+            raise AppError(ErrorCode.LLM_TIMEOUT, f"Embedding request timed out: {exc}") from exc
+        except httpx.HTTPError as exc:
+            raise AppError(ErrorCode.LLM_QUOTA, f"Embedding HTTP error: {exc}") from exc
 
-        if not success:
-            return None
+        if res.status_code == 429:
+            raise AppError(ErrorCode.LLM_QUOTA, "OpenRouter embedding rate limit exceeded")
+        if res.status_code in (401, 403):
+            raise AppError(ErrorCode.LLM_AUTH, "OpenRouter embedding authentication failed")
+        if res.status_code != 200:
+            raise AppError(
+                ErrorCode.INTERNAL,
+                f"OpenRouter embedding failed ({res.status_code}): {res.text[:200]}",
+            )
 
-    return all_embeddings if len(all_embeddings) == len(texts) else None
+        data = res.json().get("data", [])
+        data.sort(key=lambda x: x.get("index", 0))
+        all_embeddings.extend([item["embedding"] for item in data])
+
+    if len(all_embeddings) != len(texts):
+        raise AppError(ErrorCode.INTERNAL, "Embedding count mismatch from OpenRouter")
+    return all_embeddings
 
 
-def get_embedding_model():
-    """Returns a shared, single-threaded FastEmbed model (only loaded on demand)."""
-    global _embedding_instance
-    if _embedding_instance is None:
+def get_embedding_model(model_name: str = DEFAULT_LOCAL_MODEL):
+    """Returns a shared, single-threaded FastEmbed model."""
+    if model_name not in _embedding_instances:
         from fastembed import TextEmbedding
-        _embedding_instance = TextEmbedding(
-            model_name="BAAI/bge-small-en-v1.5",
-            threads=1
+
+        cache_dir = os.getenv("FASTEMBED_CACHE_PATH") or None
+        _embedding_instances[model_name] = TextEmbedding(
+            model_name=model_name,
+            cache_dir=cache_dir,
+            threads=1,
         )
-    return _embedding_instance
+    return _embedding_instances[model_name]
 
 
-def embed_texts(texts: list[str], batch_size: int = 8) -> list[list[float]]:
-    """Embeds texts. Uses OpenRouter cloud API first (0 MB RAM), falls back to FastEmbed."""
-    # 1. Try cloud embeddings (uses zero RAM on Render)
-    cloud_result = _openrouter_embed(texts)
-    if cloud_result:
-        return cloud_result
+def embed_texts(
+    texts: list[str],
+    batch_size: int = 8,
+    provider: str | None = None,
+    model_name: str | None = None,
+) -> list[list[float]]:
+    """Embed texts using the explicit provider/model (never silently switches spaces)."""
+    if not texts:
+        return []
+    prov = (provider or get_embed_provider()).lower()
+    resolved_model, _ = get_embed_spec(prov, model_name)
 
-    # 2. Local fallback using FastEmbed in ultra-small batches
-    model = get_embedding_model()
-    embeddings = []
-    for emb in model.embed(texts, batch_size=batch_size):
-        embeddings.append(emb.tolist())
+    if prov == "openrouter":
+        return _openrouter_embed(texts, resolved_model)
 
+    model = get_embedding_model(resolved_model)
+    embeddings = [emb.tolist() for emb in model.embed(texts, batch_size=batch_size)]
     gc.collect()
-    try:
-        import ctypes
-        ctypes.CDLL("libc.so.6").malloc_trim(0)
-    except Exception:
-        pass
-
     return embeddings
 
 
-def embed_query(query: str) -> list[float]:
+def embed_query(
+    query: str,
+    provider: str | None = None,
+    model_name: str | None = None,
+) -> list[float]:
     """Embeds a single search query."""
-    return embed_texts([query], batch_size=1)[0]
-
-
+    return embed_texts([query], batch_size=1, provider=provider, model_name=model_name)[0]

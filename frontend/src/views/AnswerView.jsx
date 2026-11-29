@@ -157,6 +157,7 @@ export default function AnswerView() {
   const [activeHistoryIndex, setActiveHistoryIndex] = useState(-1);
   const [copyFeedback, setCopyFeedback] = useState(false);
   const [streamError, setStreamError] = useState(null);
+  const [degradedReason, setDegradedReason] = useState('');
 
   // Status steps state for thinking screen
   const [step1Done, setStep1Done] = useState(false);
@@ -227,9 +228,11 @@ export default function AnswerView() {
         accCitations.push(c);
         setCitations([...accCitations]);
       },
-      onDone: () => {
+      onDone: (data) => {
         setIsAsking(false);
         abortStreamRef.current = null;
+        if (data?.degraded) setDegradedReason(data.limit_reason || data.degraded_reason || 'degraded');
+        else setDegradedReason('');
         const item = { question: q, answer: acc, citations: accCitations };
         setHistory((prev) => {
           const updated = [...prev, item];
@@ -240,7 +243,7 @@ export default function AnswerView() {
       onError: (err) => {
         setIsAsking(false);
         abortStreamRef.current = null;
-        setStreamError(String(err));
+        setStreamError(err instanceof Error ? err : { message: String(err) });
       },
     });
 
@@ -490,8 +493,15 @@ export default function AnswerView() {
             {streamError && !isAsking && (
               <div className="p-5 border border-[#F87171]/40 bg-[#2A1315] rounded-xl flex items-center justify-between gap-4 max-w-[880px]">
                 <div className="flex flex-col gap-1">
-                  <div className="text-sm font-semibold text-[#FCA5A5]">Unable to complete request</div>
-                  <div className="text-xs text-[#FCA5A5]/80">{streamError}</div>
+                  <div className="text-sm font-semibold text-[#FCA5A5]">
+                    {streamError.message || String(streamError)}
+                  </div>
+                  {streamError.hint && (
+                    <div className="text-xs text-[#FCA5A5]/80">{streamError.hint}</div>
+                  )}
+                  {streamError.requestId && (
+                    <div className="text-[11px] text-[#FCA5A5]/60 font-mono">ref: {streamError.requestId}</div>
+                  )}
                 </div>
                 <button
                   onClick={() => executeAsk(currentQuestionText)}
@@ -499,6 +509,13 @@ export default function AnswerView() {
                 >
                   Retry Question
                 </button>
+              </div>
+            )}
+
+            {/* Degraded Mode Banner */}
+            {degradedReason && !isAsking && (
+              <div className="mb-4 px-4 py-2 rounded-lg bg-[#2A2013] border border-[#FBBF24]/40 text-xs text-[#FDE68A]">
+                Degraded mode ({degradedReason}): showing top matching files without LLM synthesis.
               </div>
             )}
 

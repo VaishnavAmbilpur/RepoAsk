@@ -1,5 +1,5 @@
-import os
 from app.db import get_db, init_db
+
 
 def test_db_init_and_tables():
     """Verify that libSQL initializes and tables can be written to."""

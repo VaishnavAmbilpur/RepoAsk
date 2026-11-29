@@ -1,0 +1,15 @@
+[
+  {
+    "url": "https://github.com/<your-username>/RepoAsk",
+    "sample_question": "How does RepoAsk verify citations?"
+  },
+  {
+    "url": "https://github.com/octocat/Hello-World",
+    "sample_question": "What is this repository about?"
+  },
+  {
+    "url": "https://github.com/kelseyhightower/nocode",
+    "sample_question": "How do you use nocode?"
+  }
+]
+

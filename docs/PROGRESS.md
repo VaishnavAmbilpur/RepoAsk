@@ -1,0 +1,40 @@
+# RepoAsk Build Progress
+
+- [x] Phase 0: Bootstrap
+  - Created branch `interview-ready`, `AGENTS.md`, `docs/PROGRESS.md`, `docs/DECISIONS.md`.
+  - Chose npm (`npm ci` succeeded); deleted `pnpm-lock.yaml` and `pnpm-workspace.yaml`.
+  - Baseline pytest: 15 passed, 14 failed (old `test_api_endpoints.py` targets live Turso/removed `/tour` + old `/healthz` field).
+- [x] Phase A: Diagnosability and deploy files
+  - Added `app/errors.py`, request-id middleware, CORS from `FRONTEND_ORIGIN`, IP rate limiting, answer cache, `/readyz`.
+  - Enforced Turso in production (`ENV=production` or `RENDER`); added `render.yaml`, `warm_models.py`, `preflight.py`, `smoke.py`, `TROUBLESHOOTING.md`.
+  - Frontend: `ApiError`, waking banner (>5s), localhost-in-prod banner. Gate: 7 passed, `smoke.py` PASS.
+- [x] Phase B: Embedding pin and one LLM layer
+  - Pinned `embed_model` and `embed_dim` per repo (`embeddings.py`, `ingest.py`, `ask.py`); `db.py` purges old untracked repos.
+  - Added `app/llm.py` (`langgraph==1.2.22`, `langchain-openai==1.8.5`): budget guard, circuit breaker, retries, `structured()`, `fake` provider.
+  - Added per-IP daily limits (`ip_usage`) with `X-Admin-Token` bypass and degraded answers on limit/LLM failure. Gate: 4 passed.
+- [x] Phase C: Evals (free first)
+  - Created 2 synthetic fixtures (10 files each, 1 with prompt injection), `evals/loader.py`, 28-row `golden.jsonl`, `validate_golden.py`, `metrics.py`, `run_tier_a.py`, `run_tier_b.py`.
+  - Baseline Tier A: recall@5=0.9167, MRR=0.6958, route_acc=1.0000, abstain_recall=0.0000. Set `thresholds.json` to baseline - 0.03.
+- [x] Phase D: Retrieval, proven by Tier A
+  - Added 3-repo LRU in-memory cache (`float32` normalized matrix + BM25) in `ask.py`, invalidated on re-index.
+  - Made `VEC_WEIGHT`, `BM25_WEIGHT`, `README_BOOST`, `TOP_K`, `ABSTAIN_THRESHOLD` env-configurable.
+  - Tuned via Tier A ablations: `0.7/0.3`, `README_BOOST=0`, `ABSTAIN_THRESHOLD=0.50` -> R@5=0.9167, MRR=0.7479, abstain_prec=1.00, abstain_rec=0.75.
+- [x] Phase E: Simplified orchestrator
+  - Replaced graph with 7-node flow (`route->retrieve->grade->[rewrite]->synthesize->check->[regen]->verify`), `MAX_REWRITES=1`, `MAX_REGEN=1`.
+  - Strict citation gate (`strict=True`), `<repo_context>` injection wrapper, honest SSE node streaming (`stream_mode="updates"`).
+  - Gate: 11 passed, Tier A PASS (R@5=0.9167, MRR=0.7479, route_acc=1.0000).
+- [x] Phase F: Security-lite
+  - Enforced strict `https://github.com/owner/repo` validation (`URL_INVALID`) and 60s timeout + `MAX_REPO_MB=50` cap (`CLONE_FAILED`) with guaranteed temp cleanup.
+  - Verified `<repo_context>` injection wrapper, no secrets logged in startup banner, and no `*` CORS in production. Gate: 22 passed.
+- [x] Phase G: Tests, CI and the verify script
+  - Added `conftest.py`, `test_phase_g.py`, `frontend/src/tests/apiError.test.js`, `scripts/verify_all.py`, `.github/workflows/ci.yml`.
+  - Updated `test_api_endpoints.py` for offline seeded DB and `keep-alive.yml` with best-effort note.
+  - Gate: `python scripts/verify_all.py` exited 0 (ruff, pytest, validate_golden, run_tier_a, secret_scan, frontend build+test, smoke).
+- [x] Phase T: Test everything (automated, offline)
+  - Added `scripts/e2e_local.py` and `scripts/test_deployed.py`. All 21 rows (T1-T21) PASS in `docs/evidence/test_report.md`.
+  - T21 concurrency p95: 1496.1ms (local, fake LLM, not production).
+  - `test_deployed.py`: not run (no `BACKEND_URL` / `FRONTEND_URL` set in env).
+- [x] Phase H: Showcase, deploy handoff, final report
+  - Updated `README.md`, `docs/RESULTS.md`, `docs/INTERVIEW.md`, and `docs/TROUBLESHOOTING.md`.
+  - Added `DEPLOY.md`, `.githooks/pre-push`, `scripts/prepush.py`, `scripts/seed_demo.py`, `scripts/demo_repos.json`, and `.github/workflows/post-deploy-check.yml`.
+  - Made `verify_all.py`, `smoke.py`, `e2e_local.py`, and `prepush.py` bounded and observable; full `verify_all.py` passed (9/9 steps, 138.31s).

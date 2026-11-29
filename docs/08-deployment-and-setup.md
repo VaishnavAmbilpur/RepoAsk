@@ -46,7 +46,7 @@ Edit `.env`:
 
 ```env
 # Required: Get a free API key at https://openrouter.ai/keys
-OPENROUTER_API_KEY=sk-or-v1-your-key-here
+OPENROUTER_API_KEY=sk-or-v1-xxxxxxxxxxxxxxxxxxxx
 
 # Optional: Change the default model
 OPENROUTER_MODEL=qwen/qwen-2.5-coder-32b-instruct:free
