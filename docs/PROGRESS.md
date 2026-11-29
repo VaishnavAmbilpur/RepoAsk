@@ -30,5 +30,8 @@
   - Added `conftest.py`, `test_phase_g.py`, `frontend/src/tests/apiError.test.js`, `scripts/verify_all.py`, `.github/workflows/ci.yml`.
   - Updated `test_api_endpoints.py` for offline seeded DB and `keep-alive.yml` with best-effort note.
   - Gate: `python scripts/verify_all.py` exited 0 (ruff, pytest, validate_golden, run_tier_a, secret_scan, frontend build+test, smoke).
-- [ ] Phase T: Test everything (automated, offline)
+- [x] Phase T: Test everything (automated, offline)
+  - Added `scripts/e2e_local.py` and `scripts/test_deployed.py`. All 21 rows (T1-T21) PASS in `docs/evidence/test_report.md`.
+  - T21 concurrency p95: 1496.1ms (local, fake LLM, not production).
+  - `test_deployed.py`: not run (no `BACKEND_URL` / `FRONTEND_URL` set in env).
 - [ ] Phase H: Showcase, deploy handoff, final report

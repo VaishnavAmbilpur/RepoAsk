@@ -88,7 +88,7 @@ def get_db():
         if not db_url or db_url.startswith("file:"):
             raise AppError(
                 ErrorCode.DB_UNREACHABLE,
-                "Production requires a Turso database URL (libsql:// or https://)",
+                "Production requires TURSO_DATABASE_URL (libsql:// or https://)",
                 "Set TURSO_DATABASE_URL on Render",
             )
         if not auth_token:

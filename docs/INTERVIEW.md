@@ -30,3 +30,7 @@
 ## Phase G Notes
 - **Verification Gate (`scripts/verify_all.py`):** Runs ruff, offline pytest (with `FakeLLM` & `fixed_embeddings`), golden validation, Tier A eval, secret scan, frontend Vite build (`VITE_BACKEND_URL=https://example.invalid`), Vitest, and `smoke.py`.
 - **CI (`.github/workflows/ci.yml`):** Mirrors the offline gate on push/PR (Tier B is never run in CI).
+
+## Phase T Notes
+- **Full Offline E2E Matrix (`scripts/e2e_local.py`):** Verified T1–T21 against real `uvicorn` processes with temp SQLite DBs and `LLM_PROVIDERS=fake`. All 21 checks passed (`docs/evidence/test_report.md`).
+- **Concurrency Sanity (T21):** 20 concurrent cached asks succeeded with 0 5xx errors and `p95=1496.1ms` (local, fake LLM, not production).

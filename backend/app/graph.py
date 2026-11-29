@@ -172,7 +172,8 @@ def rewrite_node(state: RepoAskState) -> dict[str, Any]:
 
 # ── Node 5: Synthesize (1 LLM call) ──────────────────────────────────────────
 
-def _degraded_from_chunks(chunks: list[dict[str, Any]], reason: str) -> dict[str, Any]:
+def _degraded_from_chunks(chunks: list[dict[str, Any]], reason: str, cause: str = "") -> dict[str, Any]:
+    logger.warning("synthesize_degraded code=%s cause=%s", reason, cause)
     cits = [
         {"path": c["path"], "start_line": c["start_line"], "end_line": c["end_line"]}
         for c in chunks[:5]
@@ -233,7 +234,7 @@ def synthesize_node(state: RepoAskState) -> dict[str, Any]:
         raw_answer = call_llm([SystemMessage(content=system_prompt), HumanMessage(content=user_prompt)])
         return {"raw_answer": raw_answer, "regen_count": regen_count}
     except (BudgetExceeded, AppError) as exc:
-        return _degraded_from_chunks(chunks, exc.code.value)
+        return _degraded_from_chunks(chunks, exc.code.value, exc.message)
 
 
 # ── Node 6: Check (0 LLM calls) ──────────────────────────────────────────────

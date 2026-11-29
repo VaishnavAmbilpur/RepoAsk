@@ -9,6 +9,7 @@
 | + retrieval tuning (0.7/0.3, no-readme, abstain=0.50) | 0.9167 | 0.7479 | not run | 1.0000 | not run | not run | not run |
 | keyword router (Phase E) | 0.9167 | 0.7479 | not run | 1.0000 | not run | not run | not run |
 | orchestrator (Phase E) | 0.9167 | 0.7479 | not run | 1.0000 | not run | not run | not run |
+| load sanity (T21: 20 concurrent cached asks, local, fake LLM, not production) | - | - | - | - | - | 0 (cached) | p95=1496.1ms |
 
 ## Design decisions and what failed
 
