@@ -13,14 +13,14 @@ import os
 import re
 import time
 from contextvars import ContextVar
-from datetime import datetime, timezone
-from typing import Any, Type, TypeVar
+from datetime import UTC, datetime
+from typing import TypeVar
 
 from langchain_core.messages import BaseMessage
 from langchain_openai import ChatOpenAI
 from pydantic import BaseModel
 
-from app.db import get_db, _is_production
+from app.db import _is_production, get_db
 from app.errors import AppError, ErrorCode
 
 logger = logging.getLogger("repoask.llm")
@@ -96,7 +96,7 @@ def reset_circuit_breakers() -> None:
 # ── Daily budget guard ───────────────────────────────────────────────────────
 
 def _today_utc() -> str:
-    return datetime.now(timezone.utc).strftime("%Y-%m-%d")
+    return datetime.now(UTC).strftime("%Y-%m-%d")
 
 
 def get_daily_budget() -> int:
@@ -314,7 +314,7 @@ def call_llm(messages: list[BaseMessage], max_tokens: int = 1600) -> str:
     raise AppError(ErrorCode.LLM_AUTH, "No LLM provider or model available")
 
 
-def structured(llm: ChatOpenAI, model_cls: Type[T], messages: list[BaseMessage]) -> T | None:
+def structured(llm: ChatOpenAI, model_cls: type[T], messages: list[BaseMessage]) -> T | None:
     """Use function-calling structured output with parse-only JSON fallback (no extra LLM call)."""
     try:
         chain = llm.with_structured_output(model_cls, method="function_calling")

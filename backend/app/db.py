@@ -7,9 +7,9 @@ ALTERNATIVE REJECTED: ORM (SQLAlchemy) — adds weight, Turso driver works fine 
 FAILS WHEN: TURSO_DATABASE_URL or TURSO_AUTH_TOKEN are missing in production.
 """
 
+import logging
 import os
 import sqlite3
-import logging
 from pathlib import Path
 
 import libsql_client

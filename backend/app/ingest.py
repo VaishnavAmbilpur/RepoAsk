@@ -1,6 +1,5 @@
 import os
 import re
-import shutil
 import stat
 import subprocess
 import tempfile
@@ -34,8 +33,7 @@ def parse_github_url(url: str) -> tuple[str, str, str] | None:
     if len(parts) != 2:
         return None
     owner, name = parts
-    if name.endswith(".git"):
-        name = name[:-4]
+    name = name.removesuffix(".git")
     if not re.fullmatch(r"[A-Za-z0-9_.-]+", owner) or not re.fullmatch(r"[A-Za-z0-9_.-]+", name):
         return None
     if owner in (".", "..") or name in (".", ".."):

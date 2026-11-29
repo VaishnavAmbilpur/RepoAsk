@@ -1,6 +1,7 @@
 """Tests for Phase B: embedding pin, LLM budget/circuit breaker, degraded answers, per-IP limits."""
 
 import json
+
 import pytest
 from fastapi.testclient import TestClient
 
@@ -8,7 +9,7 @@ from app.ask import search_code
 from app.db import get_db, init_db
 from app.errors import AppError, ErrorCode
 from app.llm import reset_circuit_breakers
-from app.main import app, _rate_buckets
+from app.main import _rate_buckets, app
 
 
 @pytest.fixture(autouse=True)

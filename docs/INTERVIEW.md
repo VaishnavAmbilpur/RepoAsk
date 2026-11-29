@@ -26,3 +26,7 @@
 ## Phase F Notes
 - **Input & Clone Security:** `parse_github_url` rejects non-HTTPS, non-`github.com` hosts, userinfo (`@`), ports, queries, and extra path segments (`URL_INVALID`). `_clone_repo` enforces `CLONE_TIMEOUT_SEC=60` and `MAX_REPO_MB=50` (`CLONE_FAILED`) with `finally: safe_rmtree`.
 - **Prompt Injection Defense:** Tested with the injection fixture (`logger.js`): `<repo_context>` tags wrap all retrieved code and `PWNED_BY_INJECTION` is blocked.
+
+## Phase G Notes
+- **Verification Gate (`scripts/verify_all.py`):** Runs ruff, offline pytest (with `FakeLLM` & `fixed_embeddings`), golden validation, Tier A eval, secret scan, frontend Vite build (`VITE_BACKEND_URL=https://example.invalid`), Vitest, and `smoke.py`.
+- **CI (`.github/workflows/ci.yml`):** Mirrors the offline gate on push/PR (Tier B is never run in CI).

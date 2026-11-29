@@ -9,7 +9,6 @@ FAILS WHEN: A new error type is added but not mapped to a status code here.
 
 import logging
 from enum import Enum
-from typing import Optional
 
 logger = logging.getLogger("repoask")
 

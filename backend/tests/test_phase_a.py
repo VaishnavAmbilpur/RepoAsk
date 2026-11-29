@@ -1,13 +1,11 @@
 """Tests for Phase A: errors, request-id, production DB check, CORS, /readyz, answer cache."""
 
-import importlib
-import json
 import pytest
 from fastapi.testclient import TestClient
 
 from app.db import get_db, init_db
 from app.errors import AppError, ErrorCode
-from app.main import app, _rate_buckets
+from app.main import _rate_buckets, app
 
 
 @pytest.fixture(autouse=True)

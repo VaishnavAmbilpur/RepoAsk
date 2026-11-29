@@ -1,5 +1,6 @@
 from fastembed import TextEmbedding
 
+
 def test_fastembed_generates_vector():
     """Verify FastEmbed generates 384-dimension vector embeddings."""
     model = TextEmbedding(model_name="BAAI/bge-small-en-v1.5")

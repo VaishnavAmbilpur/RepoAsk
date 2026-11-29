@@ -9,7 +9,8 @@ FAILS WHEN: Budget is exhausted or LLM fails (gracefully degrades to top chunks 
 
 import logging
 import re
-from typing import Any, Dict, Iterator, List, Optional, TypedDict
+from collections.abc import Iterator
+from typing import Any, TypedDict
 
 from dotenv import load_dotenv
 from langchain_core.messages import HumanMessage, SystemMessage
@@ -19,7 +20,13 @@ from langgraph.graph import END, START, StateGraph
 from app.ask import classify_query_intent, search_code, verify_citations
 from app.db import get_db
 from app.errors import AppError
-from app.llm import BudgetExceeded, call_llm, check_budget_remaining, get_request_stats, reset_request_stats
+from app.llm import (
+    BudgetExceeded,
+    call_llm,
+    check_budget_remaining,
+    get_request_stats,
+    reset_request_stats,
+)
 from app.schemas import CitationModel
 
 load_dotenv(override=False)
@@ -35,18 +42,18 @@ class RepoAskState(TypedDict, total=False):
     repo_id: str
     question: str
     active_query: str
-    route: Dict[str, str]
-    retrieved_chunks: List[Dict[str, Any]]
+    route: dict[str, str]
+    retrieved_chunks: list[dict[str, Any]]
     context_text: str
     repo_name: str
     abstain: bool
     grade_ok: bool
     rewrite_count: int
     regen_count: int
-    check_failures: List[str]
+    check_failures: list[str]
     raw_answer: str
     clean_answer: str
-    citations: List[Dict[str, Any]]
+    citations: list[dict[str, Any]]
     verified_files_count: int
     degraded: bool
     degraded_reason: str
@@ -54,7 +61,7 @@ class RepoAskState(TypedDict, total=False):
 
 # ── Node 1: Route (0 LLM calls) ──────────────────────────────────────────────
 
-def route_node(state: RepoAskState) -> Dict[str, Any]:
+def route_node(state: RepoAskState) -> dict[str, Any]:
     """Deterministic keyword intent router."""
     q = state.get("question", "")
     intent = classify_query_intent(q)
@@ -63,7 +70,7 @@ def route_node(state: RepoAskState) -> Dict[str, Any]:
 
 # ── Node 2: Retrieve (0 LLM calls) ───────────────────────────────────────────
 
-def retrieve_node(state: RepoAskState) -> Dict[str, Any]:
+def retrieve_node(state: RepoAskState) -> dict[str, Any]:
     """Hybrid search (or global catalog) with abstention when no chunks pass threshold."""
     repo_id = state.get("repo_id", "")
     query = state.get("active_query") or state.get("question", "")
@@ -111,7 +118,7 @@ def route_after_retrieve(state: RepoAskState) -> str:
 
 # ── Node 3: Grade (0 LLM calls, deterministic) ───────────────────────────────
 
-def grade_retrieval(chunks: List[Dict[str, Any]], query: str) -> bool:
+def grade_retrieval(chunks: list[dict[str, Any]], query: str) -> bool:
     """Deterministic grade: top score, file coverage, and query-term overlap."""
     if not chunks:
         return False
@@ -126,7 +133,7 @@ def grade_retrieval(chunks: List[Dict[str, Any]], query: str) -> bool:
     return hits >= 1
 
 
-def grade_node(state: RepoAskState) -> Dict[str, Any]:
+def grade_node(state: RepoAskState) -> dict[str, Any]:
     chunks = state.get("retrieved_chunks", [])
     query = state.get("active_query") or state.get("question", "")
     ok = grade_retrieval(chunks, query)
@@ -145,7 +152,7 @@ def route_after_grade(state: RepoAskState) -> str:
 
 # ── Node 4: Rewrite (1 LLM call, max 1) ──────────────────────────────────────
 
-def rewrite_node(state: RepoAskState) -> Dict[str, Any]:
+def rewrite_node(state: RepoAskState) -> dict[str, Any]:
     """Rewrites weak search query once to improve retrieval."""
     question = state.get("question", "")
     rw_count = state.get("rewrite_count", 0) + 1
@@ -165,7 +172,7 @@ def rewrite_node(state: RepoAskState) -> Dict[str, Any]:
 
 # ── Node 5: Synthesize (1 LLM call) ──────────────────────────────────────────
 
-def _degraded_from_chunks(chunks: List[Dict[str, Any]], reason: str) -> Dict[str, Any]:
+def _degraded_from_chunks(chunks: list[dict[str, Any]], reason: str) -> dict[str, Any]:
     cits = [
         {"path": c["path"], "start_line": c["start_line"], "end_line": c["end_line"]}
         for c in chunks[:5]
@@ -186,7 +193,7 @@ def _degraded_from_chunks(chunks: List[Dict[str, Any]], reason: str) -> Dict[str
     }
 
 
-def synthesize_node(state: RepoAskState) -> Dict[str, Any]:
+def synthesize_node(state: RepoAskState) -> dict[str, Any]:
     """Synthesizes an answer with <repo_context> prompt-injection isolation."""
     if state.get("degraded"):
         return {}
@@ -232,8 +239,8 @@ def synthesize_node(state: RepoAskState) -> Dict[str, Any]:
 # ── Node 6: Check (0 LLM calls) ──────────────────────────────────────────────
 
 def check_citations_against_context(
-    repo_id: str, raw_answer: str, chunks: List[Dict[str, Any]]
-) -> tuple[bool, List[str]]:
+    repo_id: str, raw_answer: str, chunks: list[dict[str, Any]]
+) -> tuple[bool, list[str]]:
     """Deterministic check: cited paths exist, line ranges valid, and cited files were in context."""
     if ABSTAIN_ANSWER.lower() in raw_answer.lower():
         return True, []
@@ -250,7 +257,7 @@ def check_citations_against_context(
     return len(failures) == 0, failures
 
 
-def check_node(state: RepoAskState) -> Dict[str, Any]:
+def check_node(state: RepoAskState) -> dict[str, Any]:
     if state.get("degraded") or state.get("abstain"):
         return {"check_failures": []}
     ok, failures = check_citations_against_context(
@@ -276,7 +283,7 @@ def route_after_check(state: RepoAskState) -> str:
 
 # ── Node 7: Verify (0 LLM calls, strict gate) ────────────────────────────────
 
-def verify_node(state: RepoAskState) -> Dict[str, Any]:
+def verify_node(state: RepoAskState) -> dict[str, Any]:
     """Strict citation gate: no valid citation means ABSTAIN_ANSWER with citations=[]."""
     if state.get("degraded"):
         return {}
@@ -289,7 +296,7 @@ def verify_node(state: RepoAskState) -> Dict[str, Any]:
 
     clean_answer, verified = verify_citations(repo_id, raw_answer, fallback_chunks=chunks, strict=True)
 
-    validated: List[Dict[str, Any]] = []
+    validated: list[dict[str, Any]] = []
     for c in verified:
         try:
             model = CitationModel(path=c["path"], start_line=c["start_line"], end_line=c["end_line"])
@@ -374,8 +381,8 @@ def _initial_state(repo_id: str, question: str) -> RepoAskState:
 
 
 def stream_repoask_graph(
-    repo_id: str, question: str, conversation_id: Optional[str] = None
-) -> Iterator[tuple[str, Dict[str, Any]]]:
+    repo_id: str, question: str, conversation_id: str | None = None
+) -> Iterator[tuple[str, dict[str, Any]]]:
     """Yield (node_name, update_dict) for honest SSE node streaming."""
     reset_request_stats()
     config = {"configurable": {"thread_id": conversation_id or repo_id}}
@@ -385,8 +392,8 @@ def stream_repoask_graph(
 
 
 def run_repoask_graph(
-    repo_id: str, question: str, conversation_id: Optional[str] = None
-) -> Dict[str, Any]:
+    repo_id: str, question: str, conversation_id: str | None = None
+) -> dict[str, Any]:
     """Executes the compiled LangGraph workflow end-to-end."""
     reset_request_stats()
     config = {"configurable": {"thread_id": conversation_id or repo_id}}

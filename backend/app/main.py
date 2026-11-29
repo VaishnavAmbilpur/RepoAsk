@@ -7,28 +7,29 @@ ALTERNATIVE REJECTED: Multiple routers in separate files — adds complexity for
 FAILS WHEN: A new endpoint is added but not covered by error handlers or rate limiting.
 """
 
+import asyncio
 import hashlib
 import hmac
 import json
 import logging
 import os
-import sys
 import shutil
+import sys
 import time
 import uuid
 from collections import defaultdict
 from contextlib import asynccontextmanager
 from contextvars import ContextVar
+from datetime import UTC
 from typing import Any
 
-import asyncio
 from dotenv import load_dotenv
 from fastapi import FastAPI, HTTPException, Request, Response
 from fastapi.middleware.cors import CORSMiddleware
 from fastapi.responses import JSONResponse, StreamingResponse
 from pydantic import BaseModel
 
-from app.db import get_db, init_db, _is_production
+from app.db import _is_production, get_db, init_db
 from app.errors import AppError, ErrorCode
 from app.ingest import ingest_repository
 from app.llm import check_budget_remaining
@@ -121,8 +122,8 @@ def _cache_store(repo_id: str, qhash: str, answer: dict) -> None:
 # ── Per-IP daily usage limits ───────────────────────────────────────────────
 
 def _daily_salt() -> str:
-    from datetime import datetime, timezone
-    return datetime.now(timezone.utc).strftime("%Y-%m-%d")
+    from datetime import datetime
+    return datetime.now(UTC).strftime("%Y-%m-%d")
 
 
 def _ip_hash(ip: str) -> str:
@@ -639,7 +640,7 @@ async def ask_stream(repo_id: str, req: AskRequest, request: Request):
                 "hint": exc.hint,
                 "request_id": rid,
             })
-        except Exception as exc:
+        except Exception:
             logger.exception("ask_stream_error request_id=%s", rid)
             yield sse("error", {
                 "code": "INTERNAL",

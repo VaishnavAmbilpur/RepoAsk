@@ -26,6 +26,9 @@
 - [x] Phase F: Security-lite
   - Enforced strict `https://github.com/owner/repo` validation (`URL_INVALID`) and 60s timeout + `MAX_REPO_MB=50` cap (`CLONE_FAILED`) with guaranteed temp cleanup.
   - Verified `<repo_context>` injection wrapper, no secrets logged in startup banner, and no `*` CORS in production. Gate: 22 passed.
-- [ ] Phase G: Tests, CI and the verify script
+- [x] Phase G: Tests, CI and the verify script
+  - Added `conftest.py`, `test_phase_g.py`, `frontend/src/tests/apiError.test.js`, `scripts/verify_all.py`, `.github/workflows/ci.yml`.
+  - Updated `test_api_endpoints.py` for offline seeded DB and `keep-alive.yml` with best-effort note.
+  - Gate: `python scripts/verify_all.py` exited 0 (ruff, pytest, validate_golden, run_tier_a, secret_scan, frontend build+test, smoke).
 - [ ] Phase T: Test everything (automated, offline)
 - [ ] Phase H: Showcase, deploy handoff, final report

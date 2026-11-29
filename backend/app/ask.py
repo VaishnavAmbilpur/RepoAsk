@@ -1,12 +1,14 @@
-from collections import OrderedDict
+import json
 import os
 import re
-import json
+from collections import OrderedDict
+
 import numpy as np
 from rank_bm25 import BM25Okapi
+
+from app.db import get_db
 from app.embeddings import embed_query, get_embed_provider
 from app.errors import AppError, ErrorCode
-from app.db import get_db
 
 _INDEX_CACHE_MAX = 3
 _index_cache: OrderedDict[str, dict] = OrderedDict()

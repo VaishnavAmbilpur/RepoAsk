@@ -10,7 +10,6 @@ FAILS WHEN: The configured provider is unavailable or stored repo dimensions mis
 import gc
 import logging
 import os
-from typing import Optional
 
 import httpx
 
@@ -30,7 +29,7 @@ def get_embed_provider() -> str:
     return os.getenv("EMBED_PROVIDER", "local").strip().lower()
 
 
-def get_embed_spec(provider: Optional[str] = None, model_name: Optional[str] = None) -> tuple[str, int]:
+def get_embed_spec(provider: str | None = None, model_name: str | None = None) -> tuple[str, int]:
     """Return (model_name, expected_dim) for the given or configured provider."""
     prov = (provider or get_embed_provider()).lower()
     if prov == "openrouter":
@@ -106,8 +105,8 @@ def get_embedding_model(model_name: str = DEFAULT_LOCAL_MODEL):
 def embed_texts(
     texts: list[str],
     batch_size: int = 8,
-    provider: Optional[str] = None,
-    model_name: Optional[str] = None,
+    provider: str | None = None,
+    model_name: str | None = None,
 ) -> list[list[float]]:
     """Embed texts using the explicit provider/model (never silently switches spaces)."""
     if not texts:
@@ -126,8 +125,8 @@ def embed_texts(
 
 def embed_query(
     query: str,
-    provider: Optional[str] = None,
-    model_name: Optional[str] = None,
+    provider: str | None = None,
+    model_name: str | None = None,
 ) -> list[float]:
     """Embeds a single search query."""
     return embed_texts([query], batch_size=1, provider=provider, model_name=model_name)[0]

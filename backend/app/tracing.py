@@ -1,14 +1,16 @@
 import time
-from typing import Any, Dict, List
+from typing import Any
+
 from langchain_core.callbacks import BaseCallbackHandler
+
 
 class RepoAskCallbackHandler(BaseCallbackHandler):
     """Observability handler tracking LLM latency, token usage, and retrieval events."""
     def __init__(self):
         super().__init__()
-        self.start_times: Dict[str, float] = {}
+        self.start_times: dict[str, float] = {}
 
-    def on_llm_start(self, serialized: Dict[str, Any], prompts: List[str], **kwargs: Any) -> None:
+    def on_llm_start(self, serialized: dict[str, Any], prompts: list[str], **kwargs: Any) -> None:
         self.start_times["llm"] = time.time()
         model_name = serialized.get("name", "OpenRouter-LLM")
         print(f"[Observability] 🚀 LLM request started ({model_name})")

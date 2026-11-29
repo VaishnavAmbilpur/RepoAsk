@@ -3,15 +3,17 @@
 import subprocess
 import sys
 from pathlib import Path
+
 import pytest
 
 sys.path.insert(0, str(Path(__file__).resolve().parent.parent.parent))
 
+from evals.loader import index_fixtures
+
 from app.errors import AppError, ErrorCode
+from app.graph import run_repoask_graph
 from app.ingest import _clone_repo, parse_github_url
 from app.llm import get_last_fake_prompt
-from evals.loader import index_fixtures
-from app.graph import run_repoask_graph
 
 
 @pytest.mark.parametrize(

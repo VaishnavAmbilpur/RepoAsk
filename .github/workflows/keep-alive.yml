@@ -1,4 +1,5 @@
 name: Keep Backend Alive
+# Best-effort keep-alive: GitHub cron can be delayed and is disabled after 60 days of repo inactivity.
 
 on:
   schedule:
