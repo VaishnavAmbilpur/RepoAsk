@@ -19,7 +19,10 @@
   - Added 3-repo LRU in-memory cache (`float32` normalized matrix + BM25) in `ask.py`, invalidated on re-index.
   - Made `VEC_WEIGHT`, `BM25_WEIGHT`, `README_BOOST`, `TOP_K`, `ABSTAIN_THRESHOLD` env-configurable.
   - Tuned via Tier A ablations: `0.7/0.3`, `README_BOOST=0`, `ABSTAIN_THRESHOLD=0.50` -> R@5=0.9167, MRR=0.7479, abstain_prec=1.00, abstain_rec=0.75.
-- [ ] Phase E: Simplified orchestrator
+- [x] Phase E: Simplified orchestrator
+  - Replaced graph with 7-node flow (`route->retrieve->grade->[rewrite]->synthesize->check->[regen]->verify`), `MAX_REWRITES=1`, `MAX_REGEN=1`.
+  - Strict citation gate (`strict=True`), `<repo_context>` injection wrapper, honest SSE node streaming (`stream_mode="updates"`).
+  - Gate: 11 passed, Tier A PASS (R@5=0.9167, MRR=0.7479, route_acc=1.0000).
 - [ ] Phase F: Security-lite
 - [ ] Phase G: Tests, CI and the verify script
 - [ ] Phase T: Test everything (automated, offline)

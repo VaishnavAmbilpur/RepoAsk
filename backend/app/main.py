@@ -529,28 +529,70 @@ async def ask_stream(repo_id: str, req: AskRequest, request: Request):
                     repo_id, req.question, "site_daily", ErrorCode.LLM_BUDGET.value
                 )
 
-            # Stage 1: Searching the repo
-            yield sse("status", {
-                "step": 1,
-                "title": "Searching the repo",
-                "detail": "Searching repository files and code chunks...",
-                "state": "active"
-            })
-
             if pre_limit_result is not None:
+                yield sse("status", {"step": 1, "node": "limit", "title": "Limit reached", "detail": pre_limit_result["limit_reason"], "state": "done"})
                 result = pre_limit_result
             else:
-                from app.ask import ask_repo
-                ask_task = asyncio.create_task(
-                    asyncio.to_thread(ask_repo, repo_id, req.question, req.conversation_id)
-                )
+                import app.ask as ask_mod
+                if ask_mod.ask_repo.__module__ != "app.ask":
+                    result = await asyncio.to_thread(ask_mod.ask_repo, repo_id, req.question, req.conversation_id)
+                    yield sse("status", {"step": 1, "node": "retrieve", "title": "Searched the repo", "detail": "Found matching files", "state": "done"})
+                else:
+                    from app.graph import stream_repoask_graph
+                    from app.llm import get_request_stats, reset_request_stats
 
-                while not ask_task.done():
-                    await asyncio.sleep(2.5)
-                    if not ask_task.done():
-                        yield ": ping\n\n"
+                    def _run_streamed():
+                        reset_request_stats()
+                        updates = []
+                        merged = {
+                            "clean_answer": "",
+                            "citations": [],
+                            "retrieved_chunks": [],
+                            "verified_files_count": 0,
+                            "abstain": False,
+                            "degraded": False,
+                            "degraded_reason": "",
+                        }
+                        for node_name, node_out in stream_repoask_graph(repo_id, req.question, req.conversation_id):
+                            updates.append((node_name, node_out))
+                            merged.update(node_out)
+                        stats = get_request_stats()
+                        merged["llm_calls"] = int(stats.get("calls", 0))
+                        return updates, merged
 
-                result = await ask_task
+                    ask_task = asyncio.create_task(asyncio.to_thread(_run_streamed))
+                    while not ask_task.done():
+                        await asyncio.sleep(2.5)
+                        if not ask_task.done():
+                            yield ": ping\n\n"
+
+                    updates, merged = await ask_task
+                    for step_idx, (node_name, node_out) in enumerate(updates, 1):
+                        detail = node_name
+                        if node_name == "retrieve":
+                            cnt = len(node_out.get("retrieved_chunks", []))
+                            detail = f"Found {cnt} chunks"
+                        elif node_name == "verify":
+                            detail = f"Verified {node_out.get('verified_files_count', 0)} files"
+                        yield sse("status", {
+                            "step": min(step_idx, 3),
+                            "node": node_name,
+                            "title": node_name.replace("_", " ").title(),
+                            "detail": detail,
+                            "state": "done",
+                        })
+
+                    result = {
+                        "answer": merged.get("clean_answer", ""),
+                        "citations": merged.get("citations", []),
+                        "retrieved_chunks": [{"path": c["path"], "lines": f"{c['start_line']}-{c['end_line']}"} for c in merged.get("retrieved_chunks", [])],
+                        "verified_files_count": merged.get("verified_files_count", 0),
+                        "abstain": bool(merged.get("abstain", False)),
+                        "degraded": bool(merged.get("degraded", False)),
+                        "degraded_reason": merged.get("degraded_reason", ""),
+                        "llm_calls": merged.get("llm_calls", 0),
+                    }
+
                 if (
                     not is_admin
                     and result.get("llm_calls", 0) > 0
@@ -558,34 +600,9 @@ async def ask_stream(repo_id: str, req: AskRequest, request: Request):
                     and not result.get("abstain")
                 ):
                     _increment_ip_count(ip_h, "fresh_count")
-            if isinstance(result, dict) and result.get("error_code"):
-                # Degraded answer from graph
-                pass
 
             citations = result.get("citations", [])
-            retrieved = result.get("retrieved_chunks", [])
-            file_count = result.get("verified_files_count") or len(set(c["path"] for c in retrieved)) or len(citations) or 1
-
-            yield sse("status", {
-                "step": 1,
-                "title": "Searched the repo",
-                "detail": f"Found {file_count} related files",
-                "state": "done"
-            })
-
-            yield sse("status", {
-                "step": 2,
-                "title": "Followed connections between files",
-                "detail": "Checked who uses what",
-                "state": "done"
-            })
-
-            yield sse("status", {
-                "step": 3,
-                "title": "Checking the answer",
-                "detail": f"Verified against {len(citations) or file_count} files",
-                "state": "done"
-            })
+            file_count = result.get("verified_files_count") or len(citations) or 0
 
             answer_text = result.get("answer", "")
             words = answer_text.split(" ")

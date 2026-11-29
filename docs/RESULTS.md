@@ -7,8 +7,12 @@
 | ablation: 0.7/0.3 + readme | 0.9167 | 0.6958 | not run | 1.0000 | not run | not run | not run |
 | ablation: 0.6/0.4 no-readme | 0.9167 | 0.7479 | not run | 1.0000 | not run | not run | not run |
 | + retrieval tuning (0.7/0.3, no-readme, abstain=0.50) | 0.9167 | 0.7479 | not run | 1.0000 | not run | not run | not run |
+| keyword router (Phase E) | 0.9167 | 0.7479 | not run | 1.0000 | not run | not run | not run |
+| orchestrator (Phase E) | 0.9167 | 0.7479 | not run | 1.0000 | not run | not run | not run |
 
 ## Design decisions and what failed
+
+- **Semantic router:** skipped — keyword intent router already achieved `1.0000` route accuracy on Tier A, so a semantic router could not improve it and was not added.
 
 - **0.5/0.5 weights:** tried, did not help (MRR dropped from 0.6958 to 0.6750).
 - **README boost on overview queries:** tried, hurt MRR (0.6958 vs 0.7479 without boost) because it pushed README chunks above implementation files. Disabled by default (`README_BOOST=0`).

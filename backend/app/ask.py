@@ -303,7 +303,12 @@ def search_code(repo_id: str, query: str, top_k: int | None = None) -> list:
         return []
     return scored_chunks[:top_k]
 
-def verify_citations(repo_id: str, answer: str, fallback_chunks: list = None) -> tuple[str, list]:
+def verify_citations(
+    repo_id: str,
+    answer: str,
+    fallback_chunks: list = None,
+    strict: bool = False,
+) -> tuple[str, list]:
     """Verifies that cited references exist in the database. Extracts citations and cleans answer."""
     client = get_db()
     file_rows = client.execute("SELECT path, total_lines FROM files WHERE repo_id = ?", [repo_id]).rows
@@ -365,8 +370,8 @@ def verify_citations(repo_id: str, answer: str, fallback_chunks: list = None) ->
 
     clean_answer = replace_citations_outside_code(answer)
 
-    # Fallback: If no citations extracted but answer discusses files from retrieved chunks
-    if not verified_citations and fallback_chunks:
+    # Fallback: If no citations extracted but answer discusses files from retrieved chunks (non-strict only)
+    if not strict and not verified_citations and fallback_chunks:
         for c in fallback_chunks[:4]:
             fn = c["path"].split("/")[-1]
             if fn.lower() in clean_answer.lower() or c["path"].lower() in clean_answer.lower():
@@ -374,8 +379,8 @@ def verify_citations(repo_id: str, answer: str, fallback_chunks: list = None) ->
                 if cit not in verified_citations:
                     verified_citations.append(cit)
 
-    # Ultimate fallback: attach top retrieved chunk
-    if not verified_citations and fallback_chunks:
+    # Ultimate fallback: attach top retrieved chunk (non-strict only)
+    if not strict and not verified_citations and fallback_chunks:
         c0 = fallback_chunks[0]
         verified_citations.append({"path": c0["path"], "start_line": c0["start_line"], "end_line": c0["end_line"]})
 

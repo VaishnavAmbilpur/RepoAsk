@@ -17,3 +17,8 @@
 ## Phase D Notes
 - **LRU Index Cache:** Avoids re-parsing JSON embeddings and rebuilding BM25 on every query by caching a normalized `float32` numpy matrix + `BM25Okapi` for up to 3 repos, invalidated on re-index.
 - **Ablation-Driven Tuning:** Switched default weights to `0.70/0.30`, disabled `README_BOOST` (`0.6958` -> `0.7479` MRR), and set `ABSTAIN_THRESHOLD=0.50` (`abstain_precision=1.00`, `abstain_recall=0.75`).
+
+## Phase E Notes
+- **Simplified 7-Node Orchestrator:** `route (0) -> retrieve (0) -> grade (0) -> [rewrite (1)] -> synthesize (1) -> check (0) -> [regen (1)] -> verify (0)`. Typical 1–2 LLM calls, hard max 4.
+- **Honest Streaming:** Uses `graph.stream(stream_mode="updates")` so SSE `status` events reflect real node completions, and tokens stream only after `verify` confirms citations.
+- **Injection Defense:** Untrusted repo chunks are wrapped in `<repo_context>` tags with explicit system instructions to ignore directives inside them.
