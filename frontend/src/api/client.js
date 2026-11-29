@@ -1,35 +1,88 @@
-const BACKEND_URL = (import.meta.env.VITE_BACKEND_URL || import.meta.env.VITE_API_URL || 'http://localhost:8000').replace(/\/+$/, '');
+export const BACKEND_URL = (import.meta.env.VITE_BACKEND_URL || import.meta.env.VITE_API_URL || 'http://localhost:8000').replace(/\/+$/, '');
 const API_BASE = `${BACKEND_URL}/api/v1`;
+
+export function isLocalhostInProd() {
+  return Boolean(import.meta.env.PROD && BACKEND_URL.includes('localhost'));
+}
+
+export class ApiError extends Error {
+  constructor({ code = 'INTERNAL', message = 'Request failed', hint = '', requestId = '', status = 0 } = {}) {
+    super(message);
+    this.name = 'ApiError';
+    this.code = code;
+    this.hint = hint;
+    this.requestId = requestId;
+    this.status = status;
+  }
+
+  static fromResponse(body, status, headerRequestId = '') {
+    if (body && body.error && typeof body.error === 'object') {
+      return new ApiError({
+        code: body.error.code || 'INTERNAL',
+        message: body.error.message || `HTTP error ${status}`,
+        hint: body.error.hint || '',
+        requestId: body.error.request_id || headerRequestId || '',
+        status,
+      });
+    }
+    return new ApiError({
+      code: 'HTTP_ERROR',
+      message: (body && (body.detail || body.message)) || `HTTP error ${status}`,
+      hint: '',
+      requestId: headerRequestId || '',
+      status,
+    });
+  }
+
+  static network(err) {
+    return new ApiError({
+      code: 'NETWORK',
+      message: err?.message || 'Network error',
+      hint: 'Server may be waking up (free tier, about 60 s)',
+      requestId: '',
+      status: 0,
+    });
+  }
+}
 
 async function request(endpoint, options = {}) {
   const url = `${API_BASE}${endpoint}`;
-  const res = await fetch(url, {
-    ...options,
-    headers: {
-      'Content-Type': 'application/json',
-      ...options.headers,
-    },
-  });
+  let res;
+  try {
+    res = await fetch(url, {
+      ...options,
+      headers: {
+        'Content-Type': 'application/json',
+        ...options.headers,
+      },
+    });
+  } catch (err) {
+    throw ApiError.network(err);
+  }
 
+  const reqId = res.headers?.get?.('x-request-id') || '';
   if (!res.ok) {
-    let msg = `HTTP error ${res.status}`;
+    let body = null;
     try {
-      const errData = await res.json();
-      msg = errData.detail || errData?.message || msg;
+      body = await res.json();
     } catch (_) {}
-    throw new Error(msg);
+    throw ApiError.fromResponse(body, res.status, reqId);
   }
 
   return await res.json();
 }
 
 export const apiClient = {
-  // List indexed repositories
+  async healthz(signal) {
+    const res = await fetch(`${BACKEND_URL}/healthz`, { signal });
+    if (!res.ok) throw new Error(`HTTP ${res.status}`);
+    return await res.json();
+  },
+
   async listRepos() {
     return request('/repos');
   },
 
-  // Index a new GitHub repository
   async indexRepo(url) {
     return request('/repos', {
       method: 'POST',
@@ -37,18 +90,15 @@ export const apiClient = {
     });
   },
 
-  // Get repository metadata
   async getRepo(repoId) {
     return request(`/repos/${repoId}`);
   },
 
-  // Get file content for source viewer
   async getFile(repoId, path, start = 1, end = 0) {
     const params = new URLSearchParams({ path, start: String(start || 1), end: String(end || 0) });
     return request(`/repos/${repoId}/file?${params.toString()}`);
   },
 
-  // Ask with SSE Stream (handling live stages: searching, connecting, checking, token, citation, done, error)
   askStream(repoId, question, conversationId, { onStatus, onToken, onCitation, onDone, onError }) {
     const controller = new AbortController();
 
@@ -61,9 +111,10 @@ export const apiClient = {
           signal: controller.signal,
         });
 
+        const reqId = response.headers?.get?.('x-request-id') || '';
         if (!response.ok) {
-          const err = await response.json().catch(() => ({ detail: 'Ask request failed' }));
-          onError?.(err.detail || 'Ask request failed');
+          const body = await response.json().catch(() => null);
+          onError?.(ApiError.fromResponse(body, response.status, reqId));
           return;
         }
 
@@ -94,13 +145,22 @@ export const apiClient = {
               else if (event === 'token') onToken?.(parsed.text);
               else if (event === 'citation') onCitation?.(parsed);
               else if (event === 'done') onDone?.(parsed);
-              else if (event === 'error') onError?.(parsed.message || 'Stream error');
-            } catch (_) {}
+              else if (event === 'error') {
+                onError?.(new ApiError({
+                  code: parsed.code || 'INTERNAL',
+                  message: parsed.message || 'Stream error',
+                  hint: parsed.hint || '',
+                  requestId: parsed.request_id || reqId,
+                }));
+              }
+            } catch (parseErr) {
+              console.warn('SSE JSON parse error:', parseErr, dataStr);
+            }
           }
         }
       } catch (err) {
         if (err.name !== 'AbortError') {
-          onError?.(err.message || 'Network error occurred');
+          onError?.(ApiError.network(err));
         }
       }
     })();

@@ -240,7 +240,7 @@ export default function AnswerView() {
       onError: (err) => {
         setIsAsking(false);
         abortStreamRef.current = null;
-        setStreamError(String(err));
+        setStreamError(err instanceof Error ? err : { message: String(err) });
       },
     });
 
@@ -490,8 +490,15 @@ export default function AnswerView() {
             {streamError && !isAsking && (
               <div className="p-5 border border-[#F87171]/40 bg-[#2A1315] rounded-xl flex items-center justify-between gap-4 max-w-[880px]">
                 <div className="flex flex-col gap-1">
-                  <div className="text-sm font-semibold text-[#FCA5A5]">Unable to complete request</div>
-                  <div className="text-xs text-[#FCA5A5]/80">{streamError}</div>
+                  <div className="text-sm font-semibold text-[#FCA5A5]">
+                    {streamError.message || String(streamError)}
+                  </div>
+                  {streamError.hint && (
+                    <div className="text-xs text-[#FCA5A5]/80">{streamError.hint}</div>
+                  )}
+                  {streamError.requestId && (
+                    <div className="text-[11px] text-[#FCA5A5]/60 font-mono">ref: {streamError.requestId}</div>
+                  )}
                 </div>
                 <button
                   onClick={() => executeAsk(currentQuestionText)}

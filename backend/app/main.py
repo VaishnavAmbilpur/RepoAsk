@@ -1,19 +1,151 @@
-from contextlib import asynccontextmanager
-from fastapi import FastAPI, HTTPException
-from fastapi.middleware.cors import CORSMiddleware
-from fastapi.responses import StreamingResponse
-from pydantic import BaseModel
-import os
+"""
+RepoAsk FastAPI application entry point.
+
+WHAT: HTTP endpoints, middleware, error handlers, and SSE streaming.
+WHY: Single entry point that wires up all concerns: errors, CORS, rate limiting, caching.
+ALTERNATIVE REJECTED: Multiple routers in separate files — adds complexity for a small API.
+FAILS WHEN: A new endpoint is added but not covered by error handlers or rate limiting.
+"""
+
+import hashlib
 import json
+import logging
+import os
+import sys
+import shutil
+import time
+import uuid
+from collections import defaultdict
+from contextlib import asynccontextmanager
+from contextvars import ContextVar
+from typing import Any
+
 import asyncio
+from dotenv import load_dotenv
+from fastapi import FastAPI, HTTPException, Request, Response
+from fastapi.middleware.cors import CORSMiddleware
+from fastapi.responses import JSONResponse, StreamingResponse
+from pydantic import BaseModel
 
+from app.db import get_db, init_db, _is_production
+from app.errors import AppError, ErrorCode
 from app.ingest import ingest_repository
-from app.ask import ask_repo, get_file_content
-from app.db import get_db, init_db
 
+load_dotenv(override=False)
+
+# ── Logging ──────────────────────────────────────────────────────────────────
+
+logging.basicConfig(
+    level=logging.INFO,
+    format="%(asctime)s %(levelname)s %(name)s %(message)s",
+    stream=sys.stderr,
+)
+logger = logging.getLogger("repoask")
+
+# ── Context var for request id ───────────────────────────────────────────────
+
+request_id_var: ContextVar[str] = ContextVar("request_id", default="")
+
+# ── Rate limiter (in-memory) ────────────────────────────────────────────────
+
+REQUESTS_PER_IP_PER_HOUR = int(os.getenv("REQUESTS_PER_IP_PER_HOUR", "60"))
+_rate_buckets: dict[str, list[float]] = defaultdict(list)
+
+
+def _get_client_ip(request: Request) -> str:
+    """Extract client IP from X-Forwarded-For (leftmost entry behind Render proxy) or direct."""
+    # Render sets X-Forwarded-For with the real client IP as the leftmost entry.
+    forwarded = request.headers.get("x-forwarded-for", "")
+    if forwarded:
+        return forwarded.split(",")[0].strip()
+    return request.client.host if request.client else "unknown"
+
+
+def _check_rate_limit(ip: str) -> int | None:
+    """Returns retry_after seconds if rate limited, else None."""
+    now = time.time()
+    window = 3600  # 1 hour
+    bucket = _rate_buckets[ip]
+    # Prune old entries
+    _rate_buckets[ip] = [t for t in bucket if now - t < window]
+    bucket = _rate_buckets[ip]
+    if len(bucket) >= REQUESTS_PER_IP_PER_HOUR:
+        oldest = min(bucket)
+        retry_after = int(oldest + window - now) + 1
+        return max(retry_after, 1)
+    bucket.append(now)
+    return None
+
+
+# ── Answer cache helpers ────────────────────────────────────────────────────
+
+def _normalize_question(q: str) -> str:
+    """Lowercase, collapse spaces, strip trailing ?."""
+    import re
+    return re.sub(r"\s+", " ", q.lower().strip()).rstrip("?")
+
+
+def _question_hash(q: str) -> str:
+    return hashlib.sha256(_normalize_question(q).encode()).hexdigest()[:16]
+
+
+def _cache_lookup(repo_id: str, qhash: str) -> dict | None:
+    try:
+        client = get_db()
+        rows = client.execute(
+            "SELECT answer_json FROM answers WHERE repo_id = ? AND qhash = ?",
+            [repo_id, qhash],
+        ).rows
+        client.close()
+        if rows:
+            return json.loads(rows[0][0])
+    except Exception as exc:
+        logger.warning("cache_lookup_failed reason=%s", exc)
+    return None
+
+
+def _cache_store(repo_id: str, qhash: str, answer: dict) -> None:
+    try:
+        client = get_db()
+        client.execute(
+            "INSERT OR REPLACE INTO answers (repo_id, qhash, answer_json) VALUES (?, ?, ?)",
+            [repo_id, qhash, json.dumps(answer)],
+        )
+        client.close()
+    except Exception as exc:
+        logger.warning("cache_store_failed reason=%s", exc)
+
+
+# ── Lifespan ─────────────────────────────────────────────────────────────────
 
 @asynccontextmanager
-async def lifespan(app):
+async def lifespan(app: FastAPI):
+    # Startup banner
+    env = os.getenv("ENV", "dev")
+    db_url = os.getenv("TURSO_DATABASE_URL", "file:local.db")
+    db_host = db_url.split("//")[-1].split("/")[0] if "//" in db_url else "local"
+    db_mode = "turso" if db_url.startswith(("libsql://", "https://")) else "local"
+    frontend_origin = os.getenv("FRONTEND_ORIGIN", "http://localhost:5173")
+    has_key = bool(os.getenv("OPENROUTER_API_KEY"))
+    git_ver = "missing"
+    try:
+        git_path = shutil.which("git")
+        if git_path:
+            import subprocess
+            result = subprocess.run(["git", "--version"], capture_output=True, text=True, timeout=5)
+            git_ver = result.stdout.strip() if result.returncode == 0 else "missing"
+    except Exception:
+        pass
+
+    model_id = os.getenv("OPENROUTER_MODEL", "nvidia/nemotron-3-ultra-550b-a55b:free")
+
+    logger.info(
+        "startup env=%s python=%s db_mode=%s db_host=%s "
+        "frontend_origin=%s git=%s api_key_present=%s model=%s",
+        env, f"{sys.version_info.major}.{sys.version_info.minor}.{sys.version_info.micro}",
+        db_mode, db_host, frontend_origin, git_ver, has_key, model_id,
+    )
+
     init_db()
     yield
 
@@ -21,18 +153,92 @@ async def lifespan(app):
 app = FastAPI(
     title="RepoAsk API",
     description="Ask any GitHub repo anything - Backend Engine powered by LangGraph & LangChain",
-    version="0.2.0",
+    version="0.3.0",
     lifespan=lifespan,
 )
 
-# Configure CORS (Allow all origins for public API)
+
+# ── CORS ─────────────────────────────────────────────────────────────────────
+
+def _get_cors_origins() -> list[str]:
+    """CORS from FRONTEND_ORIGIN (comma-separated). '*' only when CORS_ALLOW_ALL=1 and not production."""
+    if os.getenv("CORS_ALLOW_ALL") == "1" and not _is_production():
+        return ["*"]
+    raw = os.getenv("FRONTEND_ORIGIN", "http://localhost:5173")
+    return [o.strip() for o in raw.split(",") if o.strip()]
+
+
 app.add_middleware(
     CORSMiddleware,
-    allow_origins=["*"],
+    allow_origins=_get_cors_origins(),
     allow_credentials=False,
     allow_methods=["*"],
     allow_headers=["*"],
+    expose_headers=["X-Request-ID"],
 )
+
+
+# ── Request ID middleware ────────────────────────────────────────────────────
+
+@app.middleware("http")
+async def request_id_middleware(request: Request, call_next):
+    rid = request.headers.get("x-request-id") or str(uuid.uuid4())[:8]
+    request_id_var.set(rid)
+    start = time.time()
+
+    # Rate limiting
+    ip = _get_client_ip(request)
+    retry_after = _check_rate_limit(ip)
+    if retry_after is not None:
+        err = AppError(ErrorCode.RATE_LIMITED, hint=f"Retry after {retry_after}s")
+        body = err.to_dict(rid)
+        body["error"]["retry_after"] = retry_after
+        return JSONResponse(status_code=429, content=body, headers={"X-Request-ID": rid})
+
+    response: Response = await call_next(request)
+    elapsed = int((time.time() - start) * 1000)
+    response.headers["X-Request-ID"] = rid
+
+    logger.info(
+        "method=%s path=%s status=%s ms=%d request_id=%s",
+        request.method, request.url.path, response.status_code, elapsed, rid,
+    )
+    return response
+
+
+# ── Error handlers ───────────────────────────────────────────────────────────
+
+@app.exception_handler(AppError)
+async def app_error_handler(request: Request, exc: AppError):
+    rid = request_id_var.get("")
+    logger.error("app_error code=%s message=%s request_id=%s", exc.code.value, exc.message, rid)
+    return JSONResponse(status_code=exc.status, content=exc.to_dict(rid), headers={"X-Request-ID": rid})
+
+
+@app.exception_handler(HTTPException)
+async def http_error_handler(request: Request, exc: HTTPException):
+    rid = request_id_var.get("")
+    return JSONResponse(
+        status_code=exc.status_code,
+        content={
+            "error": {
+                "code": "HTTP_ERROR",
+                "message": str(exc.detail),
+                "hint": "",
+                "request_id": rid,
+            }
+        },
+        headers={"X-Request-ID": rid},
+    )
+
+
+@app.exception_handler(Exception)
+async def unhandled_error_handler(request: Request, exc: Exception):
+    rid = request_id_var.get("")
+    logger.exception("unhandled_error request_id=%s", rid)
+    err = AppError(ErrorCode.INTERNAL, "An internal error occurred")
+    return JSONResponse(status_code=500, content=err.to_dict(rid), headers={"X-Request-ID": rid})
+
 
 # ── Request schemas ──────────────────────────────────────────────────────────
 
@@ -56,7 +262,52 @@ def root():
 
 @app.get("/healthz")
 async def health_check():
-    return {"status": "ok", "service": "codeatlas-api"}
+    return {"status": "ok"}
+
+@app.get("/readyz")
+async def readiness_check():
+    """Per-check readiness: db, db_persistent, api_key_present, git_available."""
+    checks: dict[str, dict[str, Any]] = {}
+    all_ok = True
+
+    # DB connectivity
+    try:
+        client = get_db()
+        client.execute("SELECT 1")
+        client.close()
+        checks["db"] = {"ok": True, "detail": "connected"}
+    except Exception as exc:
+        checks["db"] = {"ok": False, "detail": str(exc)}
+        all_ok = False
+
+    # DB persistence
+    db_url = os.getenv("TURSO_DATABASE_URL", "file:local.db")
+    is_persistent = db_url.startswith(("libsql://", "https://"))
+    checks["db_persistent"] = {
+        "ok": is_persistent,
+        "detail": "turso" if is_persistent else "local file (not persistent)",
+    }
+    if _is_production() and not is_persistent:
+        all_ok = False
+
+    # API key
+    has_key = bool(os.getenv("OPENROUTER_API_KEY"))
+    checks["api_key_present"] = {"ok": has_key, "detail": "set" if has_key else "missing"}
+
+    # Git
+    git_ok = bool(shutil.which("git"))
+    checks["git_available"] = {"ok": git_ok, "detail": "found" if git_ok else "missing"}
+    if not git_ok:
+        all_ok = False
+
+    result: dict[str, Any] = {"status": "ok" if all_ok else "degraded", "checks": checks}
+    commit = os.getenv("RENDER_GIT_COMMIT")
+    if commit:
+        result["commit"] = commit
+
+    status_code = 200 if all_ok else 503
+    return JSONResponse(content=result, status_code=status_code)
+
 
 # ── v1 prefix shim (frontend calls /api/v1/…) ────────────────────────────────
 
@@ -86,12 +337,13 @@ def index_repo(req: RepoRequest):
     try:
         result = ingest_repository(req.url)
         return {"status": "success", "data": result}
+    except AppError:
+        raise
     except ValueError as ve:
-        raise HTTPException(status_code=400, detail=str(ve))
-    except Exception as e:
-        import traceback
-        traceback.print_exc()
-        raise HTTPException(status_code=500, detail=f"Failed to index repository: {str(e)}")
+        raise AppError(ErrorCode.URL_INVALID, str(ve))
+    except Exception as exc:
+        logger.exception("index_repo_failed request_id=%s", request_id_var.get(""))
+        raise AppError(ErrorCode.INTERNAL, f"Failed to index repository: {exc}") from exc
 
 @app.get(f"{API}/repos/{{repo_id}}")
 def get_repo(repo_id: str):
@@ -100,15 +352,16 @@ def get_repo(repo_id: str):
     rows = client.execute(
         "SELECT id, owner, name, url, created_at FROM repositories WHERE id = ?", [repo_id]
     ).rows
-    
+
     file_rows = client.execute(
         "SELECT COUNT(*), (SELECT path FROM files WHERE repo_id = ? ORDER BY total_lines DESC LIMIT 1) FROM files WHERE repo_id = ?",
         [repo_id, repo_id]
     ).rows
     client.close()
-    
+
     if not rows:
-        raise HTTPException(status_code=404, detail="Repository not found.")
+        raise AppError(ErrorCode.REPO_NOT_FOUND, f"Repository '{repo_id}' not found")
+
     r = rows[0]
     total_files = file_rows[0][0] if file_rows else 0
     first_file = file_rows[0][1] if file_rows else None
@@ -123,38 +376,71 @@ def get_repo(repo_id: str):
         "branch": "main"
     }
 
-# ── Ask (SSE stream with live stages: Searching, Connecting, Checking, Tokens) ──
+# ── Ask (SSE stream with live stages) ───────────────────────────────────────
 
 @app.post(f"{API}/repos/{{repo_id}}/ask")
-async def ask_stream(repo_id: str, req: AskRequest):
-    """Streams status stages, answer tokens, and verified citations over SSE using LangGraph."""
+async def ask_stream(repo_id: str, req: AskRequest, request: Request):
+    """Streams status stages, answer tokens, and verified citations over SSE."""
+    rid = request_id_var.get("")
+
+    # Verify repo exists
+    client = get_db()
+    repo_rows = client.execute("SELECT id FROM repositories WHERE id = ?", [repo_id]).rows
+    client.close()
+    if not repo_rows:
+        raise AppError(ErrorCode.REPO_NOT_FOUND, f"Repository '{repo_id}' not found")
+
     def sse(event: str, data: dict) -> str:
         return f"event: {event}\ndata: {json.dumps(data)}\n\n"
 
     async def generate():
         try:
+            # Cache lookup
+            qhash = _question_hash(req.question)
+            cached = _cache_lookup(repo_id, qhash)
+            if cached:
+                cached["cached"] = True
+                # Stream cached result
+                yield sse("status", {"step": 1, "title": "Cache hit", "detail": "Using cached answer", "state": "done"})
+                answer_text = cached.get("answer", "")
+                words = answer_text.split(" ")
+                for i, word in enumerate(words):
+                    yield sse("token", {"text": word + " "})
+                    if i % 6 == 0:
+                        await asyncio.sleep(0.005)
+                for citation in cached.get("citations", []):
+                    yield sse("citation", citation)
+                yield sse("done", {
+                    "conversation_id": req.conversation_id or repo_id,
+                    "cached": True,
+                    "request_id": rid,
+                })
+                return
+
             # Stage 1: Searching the repo
             yield sse("status", {
                 "step": 1,
-                "title": "Searched the repo",
+                "title": "Searching the repo",
                 "detail": "Searching repository files and code chunks...",
                 "state": "active"
             })
 
-            # Run LangGraph workflow as background task with SSE keep-alive heartbeats
-            # to prevent Render reverse proxy from dropping idle connections (>15s)
+            # Import and run the graph
+            from app.ask import ask_repo
             ask_task = asyncio.create_task(
                 asyncio.to_thread(ask_repo, repo_id, req.question, req.conversation_id)
             )
 
-            # Send heartbeat ping every 2.5s while computing to keep TCP socket alive
             while not ask_task.done():
                 await asyncio.sleep(2.5)
                 if not ask_task.done():
                     yield ": ping\n\n"
 
             result = await ask_task
-            
+            if isinstance(result, dict) and result.get("error_code"):
+                # Degraded answer from graph
+                pass
+
             citations = result.get("citations", [])
             retrieved = result.get("retrieved_chunks", [])
             file_count = result.get("verified_files_count") or len(set(c["path"] for c in retrieved)) or len(citations) or 1
@@ -166,22 +452,12 @@ async def ask_stream(repo_id: str, req: AskRequest):
                 "state": "done"
             })
 
-            # Stage 2: Followed connections between files
             yield sse("status", {
                 "step": 2,
                 "title": "Followed connections between files",
                 "detail": "Checked who uses what",
                 "state": "done"
             })
-
-            # Stage 3: Checking the answer
-            yield sse("status", {
-                "step": 3,
-                "title": "Checking the answer",
-                "detail": "Verifying each statement against GitHub",
-                "state": "active"
-            })
-            await asyncio.sleep(0.2)
 
             yield sse("status", {
                 "step": 3,
@@ -190,10 +466,7 @@ async def ask_stream(repo_id: str, req: AskRequest):
                 "state": "done"
             })
 
-            # Stream answer tokens directly from OpenRouter LLM stream if available
             answer_text = result.get("answer", "")
-            
-            # Use real streaming token yields
             words = answer_text.split(" ")
             for i, word in enumerate(words):
                 yield sse("token", {"text": word + " "})
@@ -203,18 +476,45 @@ async def ask_stream(repo_id: str, req: AskRequest):
             for citation in citations:
                 yield sse("citation", citation)
 
-            yield sse("done", {
+            # Cache the result
+            _cache_store(repo_id, qhash, result)
+
+            # Degraded info
+            done_data: dict[str, Any] = {
                 "conversation_id": req.conversation_id or repo_id,
-                "verified_files_count": len(citations) or file_count
+                "verified_files_count": len(citations) or file_count,
+                "request_id": rid,
+            }
+            if result.get("degraded"):
+                done_data["degraded"] = True
+                done_data["degraded_reason"] = result.get("degraded_reason", "")
+            if result.get("limit_reason"):
+                done_data["limit_reason"] = result.get("limit_reason")
+
+            yield sse("done", done_data)
+
+        except AppError as exc:
+            yield sse("error", {
+                "code": exc.code.value,
+                "message": exc.message,
+                "hint": exc.hint,
+                "request_id": rid,
             })
-        except Exception as e:
-            yield sse("error", {"message": str(e)})
+        except Exception as exc:
+            logger.exception("ask_stream_error request_id=%s", rid)
+            yield sse("error", {
+                "code": "INTERNAL",
+                "message": "An internal error occurred",
+                "hint": "",
+                "request_id": rid,
+            })
 
     headers = {
         "Cache-Control": "no-cache",
         "Connection": "keep-alive",
         "Content-Type": "text/event-stream",
         "X-Accel-Buffering": "no",
+        "X-Request-ID": rid,
     }
     return StreamingResponse(generate(), media_type="text/event-stream", headers=headers)
 
@@ -222,19 +522,15 @@ async def ask_stream(repo_id: str, req: AskRequest):
 @app.post("/api/ask")
 def ask_synchronous(req: LegacyAskRequest):
     """Synchronous JSON endpoint executing the LangGraph RAG pipeline."""
-    try:
-        return ask_repo(req.repo_id, req.question)
-    except Exception as e:
-        raise HTTPException(status_code=500, detail=str(e))
+    from app.ask import ask_repo
+    return ask_repo(req.repo_id, req.question)
 
 
 @app.post(f"{API}/repos/{{repo_id}}/ask/sync")
 def ask_repo_sync(repo_id: str, req: AskRequest):
     """Synchronous JSON endpoint for a specific repository."""
-    try:
-        return ask_repo(repo_id, req.question)
-    except Exception as e:
-        raise HTTPException(status_code=500, detail=str(e))
+    from app.ask import ask_repo
+    return ask_repo(repo_id, req.question)
 
 
 # ── File viewer ──────────────────────────────────────────────────────────────
@@ -243,7 +539,8 @@ def ask_repo_sync(repo_id: str, req: AskRequest):
 @app.get("/api/repos/{repo_id}/file")
 def fetch_file(repo_id: str, path: str, start: int = 1, end: int = 0):
     """Returns lines of a file for the code viewer modal."""
+    from app.ask import get_file_content
     try:
         return get_file_content(repo_id, path, start, end)
-    except Exception as e:
-        raise HTTPException(status_code=404, detail=str(e))
+    except Exception as exc:
+        raise AppError(ErrorCode.REPO_NOT_FOUND, str(exc))

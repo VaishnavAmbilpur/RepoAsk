@@ -1,5 +1,7 @@
 # Environment & secrets
 .env
+.env.*
+!.env.example
 backend/.env
 frontend/.env
 
@@ -13,7 +15,12 @@ frontend/dist/
 
 # Database
 backend/local.db
+local.db*
 *.db
+
+# Cache
+.cache/
+evals/.cache/
 
 # OS files
 .DS_Store
@@ -30,4 +37,3 @@ __pycache__/
 
 # Cloned repos (temp)
 backend/tmp_repos/
-

@@ -1,25 +1,25 @@
 # RepoAsk
 
-> Paste any public GitHub URL. Ask questions about the repository in plain English. Get structured answers with verified citations, diagrams, and source file links.
+> Paste any public GitHub URL. Ask questions in plain English. Get verified answers with source citations and diagrams.
 
 ---
 
 ## What Is RepoAsk
 
-Developers spend most of their time **reading** code, not writing it. When they open a new GitHub repository, they face thousands of files, nested folders, and no clear entry point.
+Developers spend most of their time reading code, not writing it. A new repository has thousands of files and no clear entry point.
 
 Existing tools do not solve this:
-- **GitHub search** finds files and symbols but does not explain how they connect.
-- **README files** go stale and cover only the surface.
-- **ChatGPT / Copilot** do not have the full codebase context and hallucinate file names.
+- **GitHub search** — Finds files but does not explain connections.
+- **README files** — Go stale. Cover only the surface.
+- **ChatGPT / Copilot** — Do not have full codebase context. Hallucinate file names.
 
-**RepoAsk** solves this. A user pastes a GitHub URL, and the system:
-1. Shallow-clones the repository.
-2. Splits code into language-aware chunks (18+ languages).
-3. Generates vector embeddings.
-4. Answers any question with a RAG pipeline that retrieves, synthesizes, and verifies every citation.
+RepoAsk solves this in 4 steps:
+1. Shallow-clone the repository.
+2. Split code into language-aware chunks (18+ languages).
+3. Generate vector embeddings.
+4. Answer questions with a RAG pipeline that retrieves, synthesizes, and verifies every citation.
 
-Every answer is a formatted document — with a title, short-answer callout, Mermaid diagrams (when helpful), and clickable source file links that point to real files with valid line numbers.
+Each answer is a formatted document with a title, short-answer callout, Mermaid diagrams, and clickable source links to real files.
 
 ---
 
@@ -27,111 +27,176 @@ Every answer is a formatted document — with a title, short-answer callout, Mer
 
 | Decision | Rationale |
 |----------|-----------|
-| **OpenRouter as the only LLM gateway** | Single API for 100+ models. Free-tier models with zero cost. Swap models by changing one env variable. |
-| **LangGraph state machine** | Typed state flows between 3 deterministic nodes. Easy to debug — log state after each node. Add conditional edges later without rewriting nodes. |
-| **Hybrid search (Vector + BM25)** | Vector similarity finds semantically related chunks. BM25 keyword matching catches exact identifiers that embeddings miss. Combined score: 60% cosine + 40% BM25. |
-| **SQLite / Turso (no vector DB)** | With a cap of 450 chunks per repo, brute-force cosine similarity finishes in under 50 ms. A dedicated vector database adds complexity not justified at this scale. |
-| **FastEmbed in-process embeddings** | 33 MB model, 384 dimensions, runs on CPU. No external API calls during indexing. Batch of 450 chunks completes in under 10 seconds. |
-| **AST-aware chunking** | `RecursiveCharacterTextSplitter.from_language()` splits at function and class boundaries for 18+ languages instead of breaking code at arbitrary points. |
-| **ASD-STE100 writing constraints** | 13 Simplified Technical English rules in the system prompt produce consistent, scannable answers regardless of which LLM model runs. |
-| **Citation verification gate** | Every file path in the answer is checked against the database. Invalid citations are removed. No dead links. No phantom files. |
+| **OpenRouter only** | Single API for 100+ models. Free-tier models. Swap by changing one env variable. |
+| **LangGraph state machine** | Typed state between 3 deterministic nodes. Easy to debug and extend. |
+| **Hybrid search (Vector + BM25)** | Vector finds semantic matches. BM25 catches exact identifiers. Score: 60% cosine + 40% BM25. |
+| **SQLite / Turso (no vector DB)** | 450 chunks per repo. Brute-force cosine completes in under 50 ms. No extra infra needed. |
+| **FastEmbed in-process** | 33 MB model. 384 dimensions. CPU only. 450 chunks embed in under 10 seconds. |
+| **AST-aware chunking** | Splits at function and class boundaries. No arbitrary mid-function breaks. |
+| **ASD-STE100 constraints** | 13 rules in the system prompt. Consistent, scannable answers from any LLM. |
+| **Citation verification** | Every file path checked against the database. Invalid citations removed. No dead links. |
 
 ---
 
 ## Architecture
 
-```
-┌──────────────────────────────────────────────────────────┐
-│                      Browser (SPA)                       │
-│  React 18 + React Router + Tailwind CSS + Mermaid        │
-│  HomeView → AnswerView (3-column workspace)              │
-└────────────────────────┬─────────────────────────────────┘
-                         │ HTTP / SSE
-                         ▼
-┌──────────────────────────────────────────────────────────┐
-│                   FastAPI Backend                         │
-│  ┌──────────┐  ┌──────────┐  ┌──────────┐  ┌──────────┐ │
-│  │ main.py  │  │ ingest.py│  │  ask.py   │  │ graph.py │ │
-│  │ (Routes) │  │ (Clone & │  │ (Search & │  │(LangGraph│ │
-│  │          │  │  Index)  │  │  Verify)  │  │ Workflow)│ │
-│  └──────────┘  └──────────┘  └──────────┘  └──────────┘ │
-│                         │                                 │
-│              ┌──────────┴──────────┐                     │
-│              │      db.py          │                     │
-│              │  (SQLite / Turso)   │                     │
-│              └─────────────────────┘                     │
-└──────────────────────────────────────────────────────────┘
-                         │
-              ┌──────────┴──────────┐
-              │   External Services  │
-              │  - GitHub (clone)    │
-              │  - OpenRouter (LLM)  │
-              └─────────────────────┘
+```mermaid
+flowchart TD
+    Browser["Browser SPA\nReact 18 + Tailwind + Mermaid"] -->|"HTTP / SSE"| Backend
+
+    subgraph Backend["FastAPI Backend"]
+        main["main.py\nRoutes"]
+        ingest["ingest.py\nClone and Index"]
+        ask["ask.py\nSearch and Verify"]
+        graph["graph.py\nLangGraph Workflow"]
+        db["db.py\nSQLite / Turso"]
+        main --> ingest
+        main --> ask
+        ask --> graph
+        ingest --> db
+        ask --> db
+    end
+
+    Backend -->|"Clone"| GitHub["GitHub"]
+    Backend -->|"LLM + Embeddings"| OpenRouter["OpenRouter API"]
+    Backend -->|"SQL"| Turso["Turso Cloud DB"]
 ```
 
 ---
 
 ## User Flow
 
-```
-Screen 1: HomeView (paste GitHub URL)
-    │
-    ▼  POST /api/v1/repos
-Screen 2: HomeView (5-step progress checklist → indexing)
-    │
-    ▼  navigate(/repo/{id})
-Screen 3: AnswerView (empty workspace → 3 suggestion chips)
-    │
-    ▼  POST /api/v1/repos/{id}/ask (SSE stream)
-Screen 4: AnswerView (thinking → answer document)
+```mermaid
+flowchart TD
+    S1["Screen 1: Paste GitHub URL"] -->|"POST /api/v1/repos"| S2["Screen 2: 5-Step Progress Checklist"]
+    S2 -->|"navigate to /repo/id"| S3["Screen 3: Empty Workspace\n3 suggestion chips"]
+    S3 -->|"POST /repos/id/ask (SSE)"| S4["Screen 4: Thinking then Answer Document"]
 ```
 
-**Screen 3 — AnswerView** uses a 3-column layout:
-- **Left sidebar (240 px, collapsible):** Question history and "New question" button.
-- **Center column (flex):** Answer document with Preview/Markdown toggle, Copy .md, Download .md.
-- **Right sidebar (280 px):** Table of contents and source file links to GitHub.
+**AnswerView** uses a 3-column layout:
+- **Left sidebar (240 px)** — Question history. Collapsible.
+- **Center column (flex)** — Answer document. Preview/Markdown toggle. Copy and Download .md.
+- **Right sidebar (280 px)** — Table of contents. Source file links to GitHub.
 
 ---
 
-## AI Pipeline (LangGraph)
+## AI Pipeline
 
-The pipeline is a deterministic state machine with 3 nodes. Every question runs through all 3 nodes in order.
+RepoAsk uses **LangChain** and **LangGraph** together. Each has a distinct role.
 
+### Role of LangChain (Tools)
+
+LangChain provides the building blocks:
+- **Text Splitter** — `RecursiveCharacterTextSplitter.from_language()`. Splits at function and class boundaries. 18+ languages. Chunk size: 900, overlap: 120.
+- **LLM Client** — `ChatOpenAI` pointed at OpenRouter. Controls timeout, temperature, max tokens.
+- **Embedding Model** — Converts text into 384-dimension vectors.
+- **Prompt Templates** — Structures system prompt (ASD-STE100 rules) and user prompt (context + question).
+
+LangChain does not control execution order. It is a toolkit.
+
+### Role of LangGraph (Control Flow)
+
+LangGraph defines a `StateGraph` that runs the pipeline as a state machine. Each node is a function. Typed state (`RepoAskState`) flows between nodes.
+
+```mermaid
+stateDiagram-v2
+    [*] --> retrieve_node
+    retrieve_node --> evaluate_retrieval
+    evaluate_retrieval --> synthesize_node : Sufficient context
+    evaluate_retrieval --> follow_imports : Insufficient context
+    follow_imports --> synthesize_node
+    synthesize_node --> verify_node
+    verify_node --> [*]
 ```
-START → retrieve_node → synthesize_node → verify_node → END
+
+**Why LangGraph over plain function calls?**
+- Typed state contract enforced at compile time.
+- Add nodes or conditional edges without rewriting existing code.
+- Debug by logging state after each transition.
+
+### How They Work Together
+
+```mermaid
+flowchart LR
+    subgraph LangChain["LangChain (Tools)"]
+        A["Text Splitter"]
+        B["Embedding Model"]
+        C["ChatOpenAI via OpenRouter"]
+        D["Prompt Templates"]
+    end
+
+    subgraph LangGraph["LangGraph (Control Flow)"]
+        E["retrieve_node"] --> F["synthesize_node"]
+        F --> G["verify_node"]
+    end
+
+    B --> E
+    D --> F
+    C --> F
 ```
+
+LangChain supplies splitter, embeddings, LLM client, and prompts. LangGraph calls them in order through its state machine.
 
 ### Stage 1 — Retrieve
 
-1. Embed the user question with the same model used during indexing (BAAI/bge-small-en-v1.5, 384 dimensions).
-2. Load all chunks for the repository from the database.
-3. Compute cosine similarity between the query vector and each chunk vector.
-4. Apply scoring boosts: README (+0.65 for overview queries), manifest files (+0.25), architecture docs (+0.35).
-5. Penalize short chunks (under 30 characters): −0.40.
-6. Sort by adjusted score and return the top K results.
+```mermaid
+flowchart TD
+    Q["User Question"] --> EMB["Embed question\nBAI/bge-small-en-v1.5, 384 dim"]
+    EMB --> LOAD["Load all chunks for repo"]
+    LOAD --> COS["Compute cosine similarity"]
+    COS --> BOOST["Apply scoring boosts\nREADME +0.65, manifests +0.25\nPenalize short chunks -0.40"]
+    BOOST --> SORT["Sort by adjusted score"]
+    SORT --> CL{"Query Intent Classifier"}
+    CL -->|"Specific question"| TA["Track A: LOCAL\nHybrid 60% Vector + 40% BM25\nK = 5"]
+    CL -->|"Collection question"| TB["Track B: GLOBAL\nSQL file-tree scan\n1 chunk per file, K = 12-16"]
+    TA --> SYN["Pass to synthesize_node"]
+    TB --> SYN
+```
 
-**Dual-Track Retrieval:**
-- **Track A — Local (K = 5):** For specific questions ("How does verifySignature work?"). Uses hybrid search: 60% Vector + 40% BM25.
-- **Track B — Global (K = 12–16):** For set-aggregation questions ("List all schemas"). Runs a SQL file-tree pattern scan, then harvests one definition chunk per matching file.
+**Track A — Local (K = 5):**
+- For specific questions ("How does verifySignature work?").
+- Hybrid search: 60% vector similarity + 40% BM25 keyword matching.
+
+**Track B — Global (K = 12–16):**
+- For set-aggregation questions ("List all schemas").
+- SQL `LIKE` scan on file paths. One definition chunk per matching file.
+- Dynamic K expansion to 12–16.
 
 ### Stage 2 — Synthesize
 
-1. Build a system prompt with ASD-STE100 rules (13 constraints).
-2. Build a user prompt with retrieved context and the question.
-3. Call OpenRouter with a fallback chain of up to 4 models:
-   - User-configured model → `nvidia/nemotron-3-ultra-550b-a55b:free` → `baidu/ernie-5.5-flash-preview:free` → `particle-ai/particle-1:free`
-4. Temperature: 0.2. Max tokens: 1,600. Timeout: 12 seconds per model.
-5. If all models fail, return a hardcoded fallback answer from the first retrieved chunk.
+```mermaid
+flowchart TD
+    CTX["Retrieved Context + Question"] --> SYS["Build system prompt\n13 ASD-STE100 rules"]
+    SYS --> USR["Build user prompt\nContext + Question"]
+    USR --> M1["Try Model 1: User configured"]
+    M1 -->|"Fail"| M2["Try Model 2: Nemotron"]
+    M2 -->|"Fail"| M3["Try Model 3: Ernie"]
+    M3 -->|"Fail"| M4["Try Model 4: Particle"]
+    M4 -->|"Fail"| FB["Hardcoded fallback answer"]
+    M1 -->|"OK"| OUT["Raw markdown answer"]
+    M2 -->|"OK"| OUT
+    M3 -->|"OK"| OUT
+    M4 -->|"OK"| OUT
+```
+
+- Temperature: 0.2. Max tokens: 1,600. Timeout: 12 s per model.
+- If all 4 models fail, the system returns a basic answer from the first retrieved chunk.
 
 ### Stage 3 — Verify
 
-1. Parse citation patterns from the answer text with regex.
-2. Check each file path against the `files` table in the database.
-3. Try suffix matching if the exact path does not exist.
-4. Clamp line ranges to the actual file length.
-5. Merge overlapping ranges (gap tolerance: 15 lines).
-6. Cap at 5 unique citations per answer.
-7. Remove invalid citations. If none survive, attach the top retrieved chunk as fallback.
+```mermaid
+flowchart TD
+    ANS["Raw answer from synthesize"] --> PARSE["Parse citation patterns with regex"]
+    PARSE --> CHECK["Check each path against files table"]
+    CHECK --> SUFFIX["Try suffix matching if exact path missing"]
+    SUFFIX --> CLAMP["Clamp line ranges to actual file length"]
+    CLAMP --> MERGE["Merge overlapping ranges\nGap tolerance: 15 lines"]
+    MERGE --> CAP["Cap at 5 unique citations"]
+    CAP --> CLEAN["Output: clean answer + verified citations"]
+```
+
+- Every citation points to a real file with valid line numbers.
+- If no citations survive, the top retrieved chunk is attached as fallback.
 
 ---
 
@@ -139,37 +204,128 @@ START → retrieve_node → synthesize_node → verify_node → END
 
 ### Challenge 1 — The Global Query Problem
 
-**What happened:** A user asked "Tell me all schemas in the repository." The system returned only 2 chunks (README and one utility file). It missed `models/organization.js`, `models/webhook.js`, and `models/user.js`.
+**Problem:** A user asked "Tell me all schemas." The system returned only 2 chunks (README and one utility file). It missed 3 schema files.
+
+```mermaid
+flowchart TD
+    UQ["Query: Tell me all schemas"] --> VS["Vector Similarity Search"]
+    DB[("Database: 450 chunks")] --> VS
+    VS --> HIT1["README.md\nScore: 0.88"]
+    VS --> HIT2["webhookDispatcher.js\nScore: 0.74"]
+    HIT1 --> CTX["Context: Only 2 chunks"]
+    HIT2 --> CTX
+    CTX --> LLM["LLM: Incomplete answer"]
+
+    DB -.->|"Never retrieved"| MISS1["models/organization.js"]
+    DB -.->|"Never retrieved"| MISS2["models/webhook.js"]
+    DB -.->|"Never retrieved"| MISS3["models/user.js"]
+```
 
 **Root cause:**
-1. **Point-Lookup vs. Set-Aggregation mismatch.** Vector similarity finds the nearest single chunk. It cannot gather distributed sets across different files.
-2. **Semantic granularity gap.** `models/user.js` contains field names (`email`, `passwordHash`) but not the phrase "this is a schema." The README scored higher because it contained the word "schemas."
-3. **Fixed K = 4 window.** A repository with 10 schemas across 10 files cannot fit in 4 chunks.
+- Vector search finds the nearest single chunk. It cannot gather distributed sets across files.
+- `models/user.js` has field names but not the word "schema." README scored higher.
+- Fixed K = 4 cannot hold 10 schemas from 10 files.
 
-**Solution — Dual-Track Retrieval Engine:**
-- A query-intent classifier separates specific questions (Track A — Local) from collection questions (Track B — Global).
-- Track B runs a SQL `LIKE` scan on the file tree, harvests one chunk per matching file, and expands K to 12–16.
-- Priority protection in `ingest.py` ensures schema, model, and route directories are never dropped during chunk-budget trimming.
+**Solution:** Dual-Track Retrieval Engine. Query classifier separates specific from collection questions. Track B uses SQL file-tree scan and expands K to 12–16. Priority protection in `ingest.py` prevents schema and route files from being dropped.
 
-See [docs/12-challenges-global-query-dual-track.md](docs/12-challenges-global-query-dual-track.md) for the full analysis with flowcharts.
+See [docs/12-challenges-global-query-dual-track.md](docs/12-challenges-global-query-dual-track.md) for full analysis.
 
-### Challenge 2 — 512 MB RAM Limit on Render Free Tier
+### Challenge 2 — 512 MB RAM Limit on Render
 
-ONNX Runtime + FastEmbed consumed more than 512 MB. The service crashed on boot with OOM.
+**Problem:** ONNX Runtime + FastEmbed consumed more than 512 MB. The service crashed on boot.
 
-**Solution:** Moved primary embeddings to the OpenRouter cloud embeddings API (zero local RAM). Kept FastEmbed as a fallback for local development.
+**Solution:** Moved embeddings to OpenRouter cloud API (zero local RAM). Kept FastEmbed as local fallback.
 
 ### Challenge 3 — SSE Stream Disconnection
 
-Render's reverse proxy killed idle TCP connections after approximately 15 seconds. During LLM generation, the stream had no data flowing and was terminated.
+**Problem:** Render proxy killed idle TCP connections after 15 seconds. Stream terminated during LLM generation.
 
-**Solution:** Implemented heartbeat `: ping` events every 2.5 seconds and added the `X-Accel-Buffering: no` header to disable proxy buffering.
+**Solution:** Heartbeat `: ping` events every 2.5 seconds. `X-Accel-Buffering: no` header to disable proxy buffering.
 
-### Challenge 4 — UI Flickering on Question Input
+### Challenge 4 — UI Flickering
 
-CSS Grid `transition-all` combined with shared `question` state caused full-page re-renders when the user typed.
+**Problem:** CSS Grid `transition-all` with shared `question` state caused full-page re-renders on typing.
 
-**Solution:** Isolated the `QuestionBar` into its own React component and switched the layout from CSS Grid to Flexbox with locked sidebar widths.
+**Solution:** Isolated `QuestionBar` into its own component. Switched layout to Flexbox with locked sidebar widths.
+
+---
+
+## Data Model
+
+```mermaid
+erDiagram
+    repositories ||--o{ files : contains
+    repositories ||--o{ chunks : contains
+    files ||--o{ chunks : splits_into
+
+    repositories {
+        TEXT id PK
+        TEXT owner
+        TEXT name
+        TEXT url
+        TIMESTAMP created_at
+    }
+    files {
+        TEXT id PK
+        TEXT repo_id FK
+        TEXT path
+        INTEGER total_lines
+        TEXT content
+    }
+    chunks {
+        TEXT id PK
+        TEXT repo_id FK
+        TEXT file_id FK
+        TEXT path
+        INTEGER start_line
+        INTEGER end_line
+        TEXT content
+        TEXT embedding
+    }
+```
+
+- **repositories** — One row per indexed GitHub repo.
+- **files** — Full file content for the viewer modal and citation verification.
+- **chunks** — Language-aware code chunks with 384-dim embedding stored as JSON text.
+- Max chunks per repo: 450. Chunk size: 900 characters. Overlap: 120 characters.
+
+---
+
+## Indexing Pipeline
+
+```mermaid
+flowchart TD
+    URL["User pastes GitHub URL"] --> PARSE["Validate and parse owner/name"]
+    PARSE --> CLONE["Shallow clone depth=1"]
+    CLONE --> WALK["Walk file tree\nSkip: node_modules, .git, binaries, images"]
+    WALK --> STORE["Store each file in files table"]
+    STORE --> CHUNK["Language-aware chunking\n900 chars, 120 overlap"]
+    CHUNK --> PRIORITY["Priority balancing\nKeep README, entry points, models, routes"]
+    PRIORITY --> EMBED["Generate embeddings\n384-dim vectors"]
+    EMBED --> INSERT["Batch INSERT into chunks table\n50 per batch"]
+    INSERT --> CLEANUP["Delete clone directory"]
+    CLEANUP --> DONE["Return repo_id, files_indexed, chunks_indexed"]
+```
+
+---
+
+## SSE Event Protocol
+
+```mermaid
+sequenceDiagram
+    participant Client as Browser
+    participant Server as FastAPI
+
+    Client->>Server: POST /repos/{id}/ask
+    Server-->>Client: event: status (step 1 - Searched repo)
+    Server-->>Client: event: status (step 2 - Followed connections)
+    Server-->>Client: event: status (step 3 - Verifying answer)
+    loop Token stream
+        Server-->>Client: event: token (word by word)
+    end
+    Server-->>Client: event: citation (path, start, end)
+    Server-->>Client: event: done (conversation_id, verified count)
+```
 
 ---
 
@@ -179,57 +335,48 @@ CSS Grid `transition-all` combined with shared `question` state caused full-page
 |-------|------------|
 | Frontend | React 18, React Router v7, Tailwind CSS 3, Mermaid 12, react-markdown, DOMPurify |
 | Backend | FastAPI, Python 3.11+, LangGraph, LangChain, HTTPX |
-| Embeddings | OpenRouter Cloud Embeddings (primary), FastEmbed BAAI/bge-small-en-v1.5 (fallback) |
+| Embeddings | OpenRouter Cloud (primary), FastEmbed BAAI/bge-small-en-v1.5 (fallback) |
 | Search | Cosine similarity + BM25 hybrid, brute-force over 450 chunks |
-| Database | SQLite (local dev), Turso Cloud LibSQL (production) |
-| LLM Gateway | OpenRouter — free-tier models with 4-model fallback chain |
-| Git | GitPython — shallow clone (depth=1) |
-| Package Managers | uv (backend), pnpm (frontend) |
+| Database | SQLite (local), Turso Cloud LibSQL (production) |
+| LLM Gateway | OpenRouter — free-tier models with 4-model fallback |
+| Git | GitPython — shallow clone depth=1 |
+| Packages | uv (backend), pnpm (frontend) |
 | Build | Vite 5 |
-| Deployment | Render (backend), Vercel (frontend), GitHub Actions keep-alive cron |
+| Deployment | Render (backend), Vercel (frontend), GitHub Actions keep-alive |
 
 ---
 
 ## Project Structure
 
-```
-RepoAsk/
-├── backend/
-│   ├── app/
-│   │   ├── main.py          # FastAPI routes and SSE streaming
-│   │   ├── ingest.py         # Repository cloning, chunking, embedding
-│   │   ├── ask.py            # Semantic search, citation verification
-│   │   ├── graph.py          # LangGraph workflow (3-node state machine)
-│   │   └── db.py             # SQLite / Turso database layer
-│   ├── .env.example
-│   ├── requirements.txt
-│   └── Procfile
-├── frontend/
-│   ├── src/
-│   │   ├── views/
-│   │   │   ├── HomeView.jsx   # Screens 1 & 2 (paste URL, progress)
-│   │   │   └── AnswerView.jsx # Screens 3 & 4 (workspace, answer)
-│   │   ├── components/
-│   │   │   ├── MarkdownRenderer.jsx
-│   │   │   ├── MermaidViewer.jsx
-│   │   │   └── FileViewerModal.jsx
-│   │   └── api/
-│   │       └── client.js     # API client with SSE support
-│   ├── package.json
-│   ├── vite.config.js
-│   └── tailwind.config.js
-└── docs/                      # 13 documentation files
+```mermaid
+flowchart TD
+    Root["RepoAsk/"] --> BE["backend/"]
+    Root --> FE["frontend/"]
+    Root --> DOCS["docs/ (13 files)"]
+
+    BE --> APP["app/"]
+    APP --> MAIN["main.py — Routes, SSE"]
+    APP --> ING["ingest.py — Clone, Chunk, Embed"]
+    APP --> ASK["ask.py — Search, Verify"]
+    APP --> GR["graph.py — LangGraph Workflow"]
+    APP --> DBF["db.py — SQLite / Turso"]
+
+    FE --> SRC["src/"]
+    SRC --> VIEWS["views/"]
+    VIEWS --> HV["HomeView.jsx — Paste URL, Progress"]
+    VIEWS --> AV["AnswerView.jsx — Workspace, Answer"]
+    SRC --> COMP["components/"]
+    COMP --> MR["MarkdownRenderer.jsx"]
+    COMP --> MV["MermaidViewer.jsx"]
+    COMP --> FVM["FileViewerModal.jsx"]
+    SRC --> API["api/client.js — SSE Client"]
 ```
 
 ---
 
-## Quick Start (Local Development)
+## Quick Start
 
-### Prerequisites
-- Python 3.11+
-- Node.js 18+
-- pnpm
-- Git
+**Prerequisites:** Python 3.11+, Node.js 18+, pnpm, Git.
 
 ### Backend
 
@@ -243,11 +390,8 @@ python -m venv .venv
 source .venv/bin/activate
 
 pip install -r requirements.txt
-# Or with uv:
-uv sync
-
 cp .env.example .env
-# Edit .env → add your OpenRouter API key (free at https://openrouter.ai/keys)
+# Add your OpenRouter API key (free at https://openrouter.ai/keys)
 
 uvicorn app.main:app --reload --port 8000
 ```
@@ -260,7 +404,7 @@ pnpm install
 pnpm dev
 ```
 
-Open `http://localhost:5173`, paste a GitHub URL, and ask a question.
+Open `http://localhost:5173`. Paste a GitHub URL. Ask a question.
 
 > **Do not commit the `.env` file.** It contains secret API keys.
 
@@ -268,12 +412,14 @@ Open `http://localhost:5173`, paste a GitHub URL, and ask a question.
 
 ## Deployment
 
-| Component | Service | Cost |
-|-----------|---------|------|
-| Backend | Render Web Service | Free |
-| Frontend | Vercel | Free |
-| Database | Turso Cloud | Free (9 GB) |
-| Keep-alive | GitHub Actions cron (every 14 min) | Free |
+```mermaid
+flowchart LR
+    User["User"] --> Vercel["Vercel\nFrontend SPA\nFree"]
+    Vercel --> Render["Render\nFastAPI Backend\nFree"]
+    Render --> Turso["Turso Cloud\nLibSQL Database\nFree 9 GB"]
+    Render --> OR["OpenRouter\nLLM + Embeddings\nFree tier"]
+    GH["GitHub Actions\nKeep-alive cron\nEvery 14 min"] --> Render
+```
 
 See [docs/11-deployment-guide.md](docs/11-deployment-guide.md) for step-by-step instructions.
 
@@ -282,25 +428,25 @@ See [docs/11-deployment-guide.md](docs/11-deployment-guide.md) for step-by-step 
 ## Roadmap
 
 ### Completed
-- Repository cloning and indexing pipeline
-- Language-aware AST chunking (18+ languages)
-- LangGraph RAG pipeline (retrieve → synthesize → verify)
-- Citation verification gate
-- SSE streaming with live status updates
-- Mermaid diagram rendering
-- File viewer modal with line highlighting
-- Multi-model LLM fallback chain
-- Dual-Track retrieval engine (Local + Global)
-- ASD-STE100 writing constraints
+- Repository cloning and indexing pipeline.
+- Language-aware AST chunking (18+ languages).
+- LangGraph RAG pipeline (retrieve, synthesize, verify).
+- Citation verification gate.
+- SSE streaming with live status updates.
+- Mermaid diagram rendering in answers.
+- File viewer modal with line highlighting.
+- Multi-model LLM fallback chain.
+- Dual-Track retrieval engine (Local + Global).
+- ASD-STE100 writing constraints.
 
 ### Planned
-- **HyDE query translation** — Turn a question into a synthetic document before retrieval.
-- **AST-aware chunking with Tree-Sitter** — Symbol-level code splitting for more precise chunks.
-- **Corrective RAG (CRAG)** — Self-reflection loop to detect and repair inaccurate answers.
-- **In-app split-screen code viewer** — Show the code snippet alongside the answer.
-- **Lightweight call graph** — Store import relationships in Turso for impact analysis.
-- **Conversation memory** — Pass previous Q&A as context for follow-up questions.
-- **Private repository support** — Accept a GitHub PAT for authenticated cloning.
+- **HyDE** — Turn question into a synthetic document before retrieval.
+- **Tree-Sitter chunking** — Symbol-level code splitting.
+- **Corrective RAG (CRAG)** — Self-reflection loop to repair inaccurate answers.
+- **In-app code viewer** — Split-screen: answer and code side by side.
+- **Call graph** — Store import relationships in Turso for impact analysis.
+- **Conversation memory** — Use previous Q&A as context for follow-up questions.
+- **Private repo support** — Accept GitHub PAT for authenticated cloning.
 
 See [docs/10-roadmap.md](docs/10-roadmap.md) for the full list.
 
@@ -310,19 +456,19 @@ See [docs/10-roadmap.md](docs/10-roadmap.md) for the full list.
 
 | # | Document | Topic |
 |---|----------|-------|
-| 1 | [Idea & Solution](docs/01-idea-and-solution.md) | Problem, solution, target users, success metrics |
+| 1 | [Idea & Solution](docs/01-idea-and-solution.md) | Problem, solution, target users |
 | 2 | [Architecture](docs/02-architecture.md) | System diagram, data flows, SSE protocol |
 | 3 | [User Flow](docs/03-user-flow.md) | Screen-by-screen walkthrough |
-| 4 | [Architectural Decisions & Tech Stack](docs/04-architectural-decisions-and-tech-stack.md) | 7 ADRs with rationale and trade-offs |
-| 5 | [AI Model Pipeline](docs/05-ai-model-pipeline.md) | RAG pipeline details, embeddings, scoring |
-| 6 | [Data Model](docs/06-data-model.md) | Database schema, entity relationships, limits |
-| 7 | [API Reference](docs/07-api-reference.md) | Every endpoint with request/response examples |
-| 8 | [Deployment & Setup](docs/08-deployment-and-setup.md) | Local dev, project structure, env variables |
-| 9 | [Security & Limitations](docs/09-security-and-limitations.md) | Security model, known limitations |
-| 10 | [Roadmap](docs/10-roadmap.md) | Completed features, short-term and medium-term plans |
-| 11 | [Deployment Guide](docs/11-deployment-guide.md) | Free zero cold-start deployment guide |
-| 12 | [Challenges: Global Query & Dual-Track](docs/12-challenges-global-query-dual-track.md) | Root cause analysis and Dual-Track solution |
-| U1 | [Upgrade 01 — AI Pipeline Overhaul](docs/Upgrade_01.md) | 9-phase plan for LangChain and LangGraph |
+| 4 | [Decisions & Tech Stack](docs/04-architectural-decisions-and-tech-stack.md) | 7 ADRs with rationale |
+| 5 | [AI Pipeline](docs/05-ai-model-pipeline.md) | RAG details, embeddings, scoring |
+| 6 | [Data Model](docs/06-data-model.md) | Schema, entity relationships, limits |
+| 7 | [API Reference](docs/07-api-reference.md) | Endpoints with request/response examples |
+| 8 | [Setup](docs/08-deployment-and-setup.md) | Local dev, project structure, env variables |
+| 9 | [Security & Limits](docs/09-security-and-limitations.md) | Security model, known limitations |
+| 10 | [Roadmap](docs/10-roadmap.md) | Completed and planned features |
+| 11 | [Deployment Guide](docs/11-deployment-guide.md) | Free zero cold-start deployment |
+| 12 | [Global Query Challenge](docs/12-challenges-global-query-dual-track.md) | Root cause and Dual-Track solution |
+| U1 | [Upgrade 01](docs/Upgrade_01.md) | 9-phase LangChain and LangGraph plan |
 
 ---
 

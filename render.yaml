@@ -1,0 +1,28 @@
+services:
+  - type: web
+    name: repoask-api
+    runtime: python
+    plan: free
+    rootDir: backend
+    healthCheckPath: /healthz
+    buildCommand: uv sync --locked --no-dev && uv run python scripts/warm_models.py
+    startCommand: uv run --no-sync uvicorn app.main:app --host 0.0.0.0 --port $PORT
+    envVars:
+      - key: PYTHON_VERSION
+        value: "3.12"
+      - key: MALLOC_ARENA_MAX
+        value: "2"
+      - key: FASTEMBED_CACHE_PATH
+        value: ./.cache/fastembed
+      - key: ENV
+        value: production
+      - key: OPENROUTER_API_KEY
+        sync: false
+      - key: TURSO_DATABASE_URL
+        sync: false
+      - key: TURSO_AUTH_TOKEN
+        sync: false
+      - key: FRONTEND_ORIGIN
+        sync: false
+      - key: ADMIN_TOKEN
+        sync: false
