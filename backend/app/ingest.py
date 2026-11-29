@@ -108,6 +108,8 @@ def ingest_repository(repo_url: str, storage_dir: str | Path | None = None) -> d
         repo_id = existing_repo[0][0]
         client.execute("DELETE FROM chunks WHERE repo_id = ?", [repo_id])
         client.execute("DELETE FROM files WHERE repo_id = ?", [repo_id])
+        from app.ask import invalidate_repo_cache
+        invalidate_repo_cache(repo_id)
     else:
         repo_id = str(uuid.uuid4())[:8]
         client.execute(

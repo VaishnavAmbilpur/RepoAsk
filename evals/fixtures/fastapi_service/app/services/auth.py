@@ -15,3 +15,4 @@ def verify_token(token: str) -> dict | None:
     if hmac.compare_digest(sig, expected):
         return {"sub": payload}
     return None
+

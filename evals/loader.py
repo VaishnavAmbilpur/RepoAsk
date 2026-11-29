@@ -17,6 +17,7 @@ ROOT = Path(__file__).resolve().parent.parent
 sys.path.insert(0, str(ROOT / "backend"))
 
 from langchain_text_splitters import RecursiveCharacterTextSplitter  # noqa: E402
+from app.ask import invalidate_repo_cache  # noqa: E402
 from app.db import get_db, init_db  # noqa: E402
 from app.embeddings import embed_texts, get_embed_spec  # noqa: E402
 from app.ingest import LANGUAGE_MAP  # noqa: E402
@@ -41,6 +42,7 @@ def index_fixtures(db_path: str | Path) -> dict[str, str]:
                 continue
             name = repo_dir.name
             repo_id = f"fix_{name}"
+            invalidate_repo_cache(repo_id)
             url = f"https://github.com/fixtures/{name}"
 
             client.execute("DELETE FROM chunks WHERE repo_id = ?", [repo_id])

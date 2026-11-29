@@ -1,3 +1,4 @@
+from collections import OrderedDict
 import os
 import re
 import json
@@ -6,6 +7,18 @@ from rank_bm25 import BM25Okapi
 from app.embeddings import embed_query, get_embed_provider
 from app.errors import AppError, ErrorCode
 from app.db import get_db
+
+_INDEX_CACHE_MAX = 3
+_index_cache: OrderedDict[str, dict] = OrderedDict()
+
+
+def invalidate_repo_cache(repo_id: str) -> None:
+    """Evict a repo's in-memory search index on re-index or deletion."""
+    _index_cache.pop(repo_id, None)
+
+
+def clear_index_cache() -> None:
+    _index_cache.clear()
 OPENROUTER_API_KEY = os.getenv("OPENROUTER_API_KEY", "")
 OPENROUTER_MODEL = os.getenv("OPENROUTER_MODEL", "nvidia/nemotron-3-ultra-550b-a55b:free")
 
@@ -132,27 +145,92 @@ def search_global_catalog(repo_id: str, category: str, top_k: int = 14) -> list:
     return chunks[:top_k]
 
 
-def search_code(repo_id: str, query: str, top_k: int = 10) -> list:
-    """Dual-Track search: routes to Global File-Tree aggregator or Local Hybrid search."""
-    intent = classify_query_intent(query)
-    
-    # If Track B (Global Query), execute file-tree aggregator
-    if intent["track"] == "global":
-        catalog_chunks = search_global_catalog(repo_id, intent["category"], top_k=max(top_k, 12))
-        if len(catalog_chunks) >= 3:
-            return catalog_chunks
+def _get_repo_index(repo_id: str) -> dict | None:
+    """Return cached {chunks, matrix_norm, bm25, stored_spec, stored_dim} or load from DB."""
+    if repo_id in _index_cache:
+        _index_cache.move_to_end(repo_id)
+        return _index_cache[repo_id]
 
-    # Otherwise execute Track A (Local Hybrid Search)
     client = get_db()
-
-    # Check pinned embedding model for this repo
     repo_meta = client.execute(
         "SELECT embed_model, embed_dim FROM repositories WHERE id = ?", [repo_id]
     ).rows
     stored_spec = repo_meta[0][0] if repo_meta and repo_meta[0][0] else None
     stored_dim = repo_meta[0][1] if repo_meta and repo_meta[0][1] else None
 
-    prov, model_name = (stored_spec.split(":", 1) if stored_spec and ":" in stored_spec else (get_embed_provider(), None))
+    result = client.execute(
+        "SELECT id, path, start_line, end_line, content, embedding FROM chunks WHERE repo_id = ?",
+        [repo_id],
+    )
+    client.close()
+
+    if not result.rows:
+        return None
+
+    chunks_meta = []
+    vecs = []
+    tokenized_corpus = []
+    for row in result.rows:
+        chunk_id, path, start_line, end_line, content, emb_str = row
+        vec = json.loads(emb_str)
+        if stored_dim and len(vec) != int(stored_dim):
+            raise AppError(
+                ErrorCode.EMBED_MISMATCH,
+                f"Chunk embedding dim {len(vec)} != repo dim {stored_dim}",
+            )
+        chunks_meta.append({
+            "id": chunk_id,
+            "path": path,
+            "start_line": int(start_line),
+            "end_line": int(end_line),
+            "content": content,
+        })
+        vecs.append(vec)
+        tokenized_corpus.append(re.findall(r'[a-zA-Z0-9_\-\./]+', f"{path} {content}".lower()))
+
+    matrix = np.array(vecs, dtype=np.float32)
+    norms = np.linalg.norm(matrix, axis=1, keepdims=True)
+    norms[norms == 0] = 1.0
+    matrix_norm = matrix / norms
+
+    entry = {
+        "chunks": chunks_meta,
+        "matrix_norm": matrix_norm,
+        "bm25": BM25Okapi(tokenized_corpus),
+        "stored_spec": stored_spec,
+        "stored_dim": int(stored_dim) if stored_dim else matrix.shape[1],
+    }
+    _index_cache[repo_id] = entry
+    while len(_index_cache) > _INDEX_CACHE_MAX:
+        _index_cache.popitem(last=False)
+    return entry
+
+
+def search_code(repo_id: str, query: str, top_k: int | None = None) -> list:
+    """Dual-Track search: routes to Global File-Tree aggregator or Local Hybrid search."""
+    if top_k is None:
+        top_k = int(os.getenv("TOP_K", "10"))
+    vec_weight = float(os.getenv("VEC_WEIGHT", "0.70"))
+    bm25_weight = float(os.getenv("BM25_WEIGHT", "0.30"))
+    readme_boost_on = os.getenv("README_BOOST", "0") == "1"
+    abstain_threshold = float(os.getenv("ABSTAIN_THRESHOLD", "0.50"))
+
+    intent = classify_query_intent(query)
+
+    # If Track B (Global Query), execute file-tree aggregator
+    if intent["track"] == "global":
+        catalog_chunks = search_global_catalog(repo_id, intent["category"], top_k=max(top_k, 12))
+        if len(catalog_chunks) >= 3:
+            return catalog_chunks
+
+    index = _get_repo_index(repo_id)
+    if index is None:
+        return []
+
+    stored_spec = index["stored_spec"]
+    prov, model_name = (
+        stored_spec.split(":", 1) if stored_spec and ":" in stored_spec else (get_embed_provider(), None)
+    )
 
     # 1. Embed query (fall back to BM25-only if embedding provider is unavailable)
     query_vector = None
@@ -161,40 +239,22 @@ def search_code(repo_id: str, query: str, top_k: int = 10) -> list:
     except AppError:
         query_vector = None
 
-    # 2. Fetch chunks for this repo
-    result = client.execute(
-        "SELECT id, path, start_line, end_line, content, embedding FROM chunks WHERE repo_id = ?",
-        [repo_id]
-    )
-    client.close()
+    if query_vector is not None and len(query_vector) != index["stored_dim"]:
+        raise AppError(
+            ErrorCode.EMBED_MISMATCH,
+            f"Query embedding dim {len(query_vector)} != repo dim {index['stored_dim']}",
+        )
 
-    if not result.rows:
-        return []
+    bm25_scores = index["bm25"].get_scores(re.findall(r'[a-zA-Z0-9_\-\./]+', query.lower()))
+    max_bm25 = float(max(bm25_scores)) if len(bm25_scores) > 0 and max(bm25_scores) > 0 else 1.0
 
-    # Prepare BM25 tokenized corpus
-    tokenized_corpus = []
-    chunk_rows = []
-    for row in result.rows:
-        chunk_id, path, start_line, end_line, content, emb_str = row
-        tokens = re.findall(r'[a-zA-Z0-9_\-\./]+', f"{path} {content}".lower())
-        tokenized_corpus.append(tokens)
-        vec = json.loads(emb_str)
-        if query_vector is not None and len(vec) != len(query_vector):
-            raise AppError(
-                ErrorCode.EMBED_MISMATCH,
-                f"Chunk embedding dim {len(vec)} != query dim {len(query_vector)}",
-            )
-        if stored_dim and len(vec) != int(stored_dim):
-            raise AppError(
-                ErrorCode.EMBED_MISMATCH,
-                f"Chunk embedding dim {len(vec)} != repo dim {stored_dim}",
-            )
-        chunk_rows.append((chunk_id, path, start_line, end_line, content, vec))
-
-    bm25 = BM25Okapi(tokenized_corpus)
-    query_tokens = re.findall(r'[a-zA-Z0-9_\-\./]+', query.lower())
-    bm25_scores = bm25.get_scores(query_tokens)
-    max_bm25 = max(bm25_scores) if len(bm25_scores) > 0 and max(bm25_scores) > 0 else 1.0
+    if query_vector is not None:
+        q_arr = np.array(query_vector, dtype=np.float32)
+        q_norm = np.linalg.norm(q_arr)
+        q_unit = q_arr / q_norm if q_norm > 0 else q_arr
+        vec_scores = index["matrix_norm"] @ q_unit
+    else:
+        vec_scores = None
 
     q_low = query.lower()
     is_overview_query = any(w in q_low for w in [
@@ -203,24 +263,22 @@ def search_code(repo_id: str, query: str, top_k: int = 10) -> list:
     ])
 
     scored_chunks = []
-    for idx, (chunk_id, path, start_line, end_line, content, chunk_vec) in enumerate(chunk_rows):
-        norm_bm25 = bm25_scores[idx] / max_bm25
-        if query_vector is not None:
-            vec_score = cosine_similarity(query_vector, chunk_vec)
-            score = (0.60 * vec_score) + (0.40 * norm_bm25)
+    for idx, meta in enumerate(index["chunks"]):
+        norm_bm25 = float(bm25_scores[idx]) / max_bm25
+        if vec_scores is not None:
+            score = (vec_weight * float(vec_scores[idx])) + (bm25_weight * norm_bm25)
         else:
-            score = float(norm_bm25)
-        
+            score = norm_bm25
+
         # Penalize ultra-short chunks
-        if len(content.strip()) < 30:
+        if len(meta["content"].strip()) < 30:
             score -= 0.40
 
-        p_lower = path.lower()
-        if is_overview_query:
-            # Boost for root README
+        p_lower = meta["path"].lower()
+        if readme_boost_on and is_overview_query:
             if p_lower in ["readme.md", "readme.rst", "readme.txt"]:
                 score += 0.65
-                if start_line <= 50:
+                if meta["start_line"] <= 50:
                     score += 0.35
             elif "readme" in p_lower:
                 score += 0.40
@@ -232,15 +290,17 @@ def search_code(repo_id: str, query: str, top_k: int = 10) -> list:
                 score += 0.25
 
         scored_chunks.append({
-            "id": chunk_id,
-            "path": path,
-            "start_line": int(start_line),
-            "end_line": int(end_line),
-            "content": content,
-            "score": float(score)
+            "id": meta["id"],
+            "path": meta["path"],
+            "start_line": meta["start_line"],
+            "end_line": meta["end_line"],
+            "content": meta["content"],
+            "score": float(score),
         })
-        
+
     scored_chunks.sort(key=lambda x: x["score"], reverse=True)
+    if abstain_threshold > 0 and scored_chunks and scored_chunks[0]["score"] < abstain_threshold:
+        return []
     return scored_chunks[:top_k]
 
 def verify_citations(repo_id: str, answer: str, fallback_chunks: list = None) -> tuple[str, list]:

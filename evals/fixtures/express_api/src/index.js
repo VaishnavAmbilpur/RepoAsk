@@ -10,3 +10,4 @@ app.use('/api/products', productsRouter);
 
 app.get('/health', (req, res) => res.json({ ok: true }));
 app.listen(port, () => console.log(`Listening on ${port}`));
+

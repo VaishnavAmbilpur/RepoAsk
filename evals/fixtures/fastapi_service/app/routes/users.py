@@ -16,3 +16,4 @@ def create_user(payload: UserCreate):
     if not pw_hash:
         raise HTTPException(status_code=400, detail="Invalid password")
     return UserResponse(id=1, email=payload.email, role=payload.role)
+

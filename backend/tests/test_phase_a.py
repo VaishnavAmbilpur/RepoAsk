@@ -101,3 +101,4 @@ def test_repeated_identical_ask_returns_cached(monkeypatch):
     assert r2.status_code == 200
     assert calls["n"] == 1  # Not called again!
     assert '"cached": true' in r2.text
+

@@ -13,3 +13,7 @@
 ## Phase C Notes
 - **Offline Evaluation Harness:** Built 2 synthetic repos (`fastapi_service`, `express_api`) and a 28-row `golden.jsonl` (lookup, explain, cross_file, catalog, unanswerable, injection) validated against actual fixture paths.
 - **Tier A Gate (Zero LLM Calls):** Baseline achieved `recall@5=0.9167`, `MRR=0.6958`, `route_accuracy=1.0000`, `abstain_recall=0.0000` (before abstention threshold).
+
+## Phase D Notes
+- **LRU Index Cache:** Avoids re-parsing JSON embeddings and rebuilding BM25 on every query by caching a normalized `float32` numpy matrix + `BM25Okapi` for up to 3 repos, invalidated on re-index.
+- **Ablation-Driven Tuning:** Switched default weights to `0.70/0.30`, disabled `README_BOOST` (`0.6958` -> `0.7479` MRR), and set `ABSTAIN_THRESHOLD=0.50` (`abstain_precision=1.00`, `abstain_recall=0.75`).

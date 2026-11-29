@@ -15,7 +15,10 @@
 - [x] Phase C: Evals (free first)
   - Created 2 synthetic fixtures (10 files each, 1 with prompt injection), `evals/loader.py`, 28-row `golden.jsonl`, `validate_golden.py`, `metrics.py`, `run_tier_a.py`, `run_tier_b.py`.
   - Baseline Tier A: recall@5=0.9167, MRR=0.6958, route_acc=1.0000, abstain_recall=0.0000. Set `thresholds.json` to baseline - 0.03.
-- [ ] Phase D: Retrieval, proven by Tier A
+- [x] Phase D: Retrieval, proven by Tier A
+  - Added 3-repo LRU in-memory cache (`float32` normalized matrix + BM25) in `ask.py`, invalidated on re-index.
+  - Made `VEC_WEIGHT`, `BM25_WEIGHT`, `README_BOOST`, `TOP_K`, `ABSTAIN_THRESHOLD` env-configurable.
+  - Tuned via Tier A ablations: `0.7/0.3`, `README_BOOST=0`, `ABSTAIN_THRESHOLD=0.50` -> R@5=0.9167, MRR=0.7479, abstain_prec=1.00, abstain_rec=0.75.
 - [ ] Phase E: Simplified orchestrator
 - [ ] Phase F: Security-lite
 - [ ] Phase G: Tests, CI and the verify script

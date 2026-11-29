@@ -58,3 +58,4 @@ def abstain_precision_recall(pred_abstain: list[bool], actual_unanswerable: list
     prec = tp / (tp + fp) if (tp + fp) > 0 else 1.0
     rec = tp / (tp + fn) if (tp + fn) > 0 else 1.0
     return prec, rec
+

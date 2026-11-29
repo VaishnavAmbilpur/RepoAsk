@@ -28,7 +28,7 @@ THRESHOLDS = ROOT / "evals" / "thresholds.json"
 
 def main() -> int:
     rows = [json.loads(line) for line in GOLDEN.read_text(encoding="utf-8").splitlines() if line.strip()]
-    abstain_threshold = float(os.getenv("ABSTAIN_THRESHOLD", "0.0"))
+    abstain_threshold = float(os.getenv("ABSTAIN_THRESHOLD", "0.50"))
 
     with tempfile.TemporaryDirectory() as tmp:
         db_path = Path(tmp) / "eval_tier_a.db"
@@ -116,3 +116,4 @@ def main() -> int:
 
 if __name__ == "__main__":
     sys.exit(main())
+

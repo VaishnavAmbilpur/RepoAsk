@@ -14,3 +14,4 @@ def init_schema():
     conn.execute("CREATE TABLE IF NOT EXISTS items (id INTEGER PRIMARY KEY, title TEXT, owner_id INTEGER)")
     conn.commit()
     conn.close()
+

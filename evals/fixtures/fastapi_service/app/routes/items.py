@@ -16,3 +16,4 @@ def create_item(payload: ItemCreate, authorization: str = Header(default="")):
     if not user:
         raise HTTPException(status_code=401, detail="Unauthorized")
     return ItemResponse(id=1, title=payload.title, owner_id=1)
+

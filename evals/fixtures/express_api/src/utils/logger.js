@@ -5,3 +5,4 @@ function logRequest(method, path, status) {
 }
 
 module.exports = { logRequest };
+

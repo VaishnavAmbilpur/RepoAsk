@@ -10,3 +10,4 @@ class ItemResponse(BaseModel):
     id: int
     title: str
     owner_id: int
+
