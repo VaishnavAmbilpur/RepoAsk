@@ -167,4 +167,89 @@ export const apiClient = {
 
     return () => controller.abort();
   },
+
+  async repoIndexStatus(repoUrl) {
+    const params = new URLSearchParams({ repo_url: repoUrl });
+    const res = await fetch(`${BACKEND_URL}/repo/index/status?${params.toString()}`);
+    if (!res.ok) throw ApiError.fromResponse(await res.json().catch(() => null), res.status);
+    return await res.json();
+  },
+
+  async submitWikiTask(repoUrl, language = 'en') {
+    const res = await fetch(`${BACKEND_URL}/wiki/tasks`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ repo_url: repoUrl, language }),
+    });
+    if (!res.ok) throw ApiError.fromResponse(await res.json().catch(() => null), res.status);
+    return await res.json();
+  },
+
+  streamWikiTask(taskId, { onProgress, onDone, onError }) {
+    const controller = new AbortController();
+    (async () => {
+      try {
+        const response = await fetch(`${BACKEND_URL}/wiki/tasks/${taskId}/stream`, {
+          signal: controller.signal,
+        });
+        if (!response.ok) {
+          const body = await response.json().catch(() => null);
+          onError?.(ApiError.fromResponse(body, response.status));
+          return;
+        }
+        const reader = response.body.getReader();
+        const decoder = new TextDecoder();
+        let buffer = '';
+        while (true) {
+          const { done, value } = await reader.read();
+          if (done) break;
+          buffer += decoder.decode(value, { stream: true });
+          const blocks = buffer.split('\n\n');
+          buffer = blocks.pop() || '';
+          for (const block of blocks) {
+            if (!block.trim()) continue;
+            let event = 'message';
+            let dataStr = '';
+            for (const line of block.split('\n')) {
+              if (line.startsWith('event: ')) event = line.slice(7).trim();
+              else if (line.startsWith('data: ')) dataStr = line.slice(6).trim();
+            }
+            if (!dataStr) continue;
+            try {
+              const parsed = JSON.parse(dataStr);
+              if (event === 'progress') onProgress?.(parsed);
+              else if (event === 'done') onDone?.(parsed);
+              else if (event === 'error') onError?.(new ApiError({ message: parsed.error || 'Wiki generation failed' }));
+            } catch (_) {}
+          }
+        }
+      } catch (err) {
+        if (err.name !== 'AbortError') onError?.(ApiError.network(err));
+      }
+    })();
+    return () => controller.abort();
+  },
+
+  async getWikiCache(owner, repo, language = 'en') {
+    const params = new URLSearchParams({ owner, repo, repo_type: 'github', language });
+    const res = await fetch(`${BACKEND_URL}/api/wiki_cache?${params.toString()}`);
+    if (!res.ok) return null;
+    return await res.json();
+  },
+
+  async listProcessedProjects() {
+    const res = await fetch(`${BACKEND_URL}/api/processed_projects`);
+    if (!res.ok) return [];
+    return await res.json();
+  },
+
+  async exportWiki(repoUrl, pages, format = 'markdown') {
+    const res = await fetch(`${BACKEND_URL}/export/wiki`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ repo_url: repoUrl, pages, format }),
+    });
+    if (!res.ok) throw new Error(`Export failed (${res.status})`);
+    return await res.blob();
+  },
 };

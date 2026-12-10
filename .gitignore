@@ -37,3 +37,4 @@ __pycache__/
 
 # Cloned repos (temp)
 backend/tmp_repos/
+backend/wiki_cache/

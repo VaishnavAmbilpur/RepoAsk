@@ -8,11 +8,14 @@
 
 ```mermaid
 flowchart LR
-    U[Browser / Vercel SPA] -->|HTTPS + SSE| API[FastAPI on Render]
-    API -->|route -> retrieve -> grade| IDX[(In-Memory LRU: float32 + BM25)]
+    U[Browser / React SPA] -->|HTTPS + SSE| API[FastAPI on Render]
+    API -->|POST /wiki/tasks| WG["Wiki LangGraph: ingest -> plan_wiki -> Send(generate_page) -> save_cache"]
+    API -->|POST /ask & /chat/completions/stream| QG["Q&A LangGraph: route -> retrieve -> grade -> [rewrite] -> synthesize -> check -> [regen] -> verify"]
+    WG --> IDX[(In-Memory LRU: float32 + BM25)]
+    QG --> IDX
     API -->|cache / usage / chunks| DB[(Turso libSQL)]
     API -->|budget-guarded call| LLM[OpenRouter / LLM Gateway]
-    API -->|verify citations| U
+    QG -->|verify citations| U
 ```
 
 ## Measured Results (Tier A Offline Eval, 28 Golden Rows)

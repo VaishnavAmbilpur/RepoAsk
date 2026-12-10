@@ -2,13 +2,13 @@ import React, { useState, useEffect, useRef } from 'react';
 import { useNavigate } from 'react-router-dom';
 import {
   BookOpen,
-  GitBranch,
-  ShieldCheck,
+  Sparkles,
   ArrowRight,
   FolderGit2,
-  X,
   CheckCircle2,
-  Github
+  Github,
+  Layers,
+  Loader2,
 } from 'lucide-react';
 import { apiClient } from '@/api/client';
 
@@ -20,468 +20,314 @@ const SAMPLE_REPOS = [
 
 export default function HomeView() {
   const [url, setUrl] = useState('');
-  const [isReading, setIsReading] = useState(false);
-  const [readingRepoName, setReadingRepoName] = useState('');
-  const [readingStep, setReadingStep] = useState(1);
-  const [progressPercent, setProgressPercent] = useState(25);
-  const [estimatedSeconds, setEstimatedSeconds] = useState(35);
-  const [filesFound, setFilesFound] = useState(180);
+  const [isGenerating, setIsGenerating] = useState(false);
+  const [repoDisplayName, setRepoDisplayName] = useState('');
+  const [taskStatus, setTaskStatus] = useState(null);
   const [errorMessage, setErrorMessage] = useState('');
   const [recentRepos, setRecentRepos] = useState([]);
-  const [showSupportedModal, setShowSupportedModal] = useState(false);
+  const [wikiProjects, setWikiProjects] = useState([]);
 
   const navigate = useNavigate();
-  const abortControllerRef = useRef(null);
+  const stopStreamRef = useRef(null);
 
-  // Load recently indexed repositories
   useEffect(() => {
     apiClient.listRepos()
       .then((data) => {
-        if (data?.repositories) {
-          setRecentRepos(data.repositories);
-        }
+        if (data?.repositories) setRecentRepos(data.repositories);
       })
       .catch(() => {});
+
+    apiClient.listProcessedProjects()
+      .then((projects) => {
+        if (Array.isArray(projects)) setWikiProjects(projects);
+      })
+      .catch(() => {});
+
+    return () => {
+      stopStreamRef.current?.();
+    };
   }, []);
 
-  // Timer countdown while reading
-  useEffect(() => {
-    let timer;
-    if (isReading && estimatedSeconds > 3) {
-      timer = setInterval(() => {
-        setEstimatedSeconds((s) => Math.max(2, s - 1));
-      }, 1000);
-    }
-    return () => clearInterval(timer);
-  }, [isReading, estimatedSeconds]);
+  const wikiSet = new Set(wikiProjects.map((p) => `${p.owner}/${p.repo}`.toLowerCase()));
 
-  const handleStartAnalysis = async (targetUrl) => {
+  const handleGenerateWiki = async (targetUrl) => {
     const rawUrl = (targetUrl || url).trim();
     if (!rawUrl) return;
 
     setErrorMessage('');
-
-    // Extract name for display
     const match = rawUrl.match(/(?:https?:\/\/)?(?:www\.)?github\.com\/([^/\s?#]+)\/([^/\s?#]+)/i);
     const repoName = match ? `${match[1]}/${match[2].replace(/\.git$/, '')}` : rawUrl;
 
-    setReadingRepoName(repoName);
-    setIsReading(true);
-    setReadingStep(1);
-    setProgressPercent(20);
-    setEstimatedSeconds(35);
-
-    const s2 = setTimeout(() => {
-      setReadingStep(2);
-      setProgressPercent(45);
-    }, 1200);
-
-    const s3 = setTimeout(() => {
-      setReadingStep(3);
-      setProgressPercent(68);
-    }, 3200);
-
-    const s4 = setTimeout(() => {
-      setReadingStep(4);
-      setProgressPercent(88);
-    }, 6000);
+    setRepoDisplayName(repoName);
+    setIsGenerating(true);
+    setTaskStatus({ status: 'queued', pages_done: 0, pages_total: 0, current_page_ids: [] });
 
     try {
-      const res = await apiClient.indexRepo(rawUrl);
-      const data = res.data;
-      const repoId = data.repo_id;
-      if (data.files_indexed) {
-        setFilesFound(data.files_indexed);
-      }
-
-      clearTimeout(s2);
-      clearTimeout(s3);
-      clearTimeout(s4);
-
-      setReadingStep(5);
-      setProgressPercent(100);
-
-      setTimeout(() => {
-        navigate(`/repo/${repoId}`);
-      }, 400);
+      const submitted = await apiClient.submitWikiTask(rawUrl);
+      stopStreamRef.current?.();
+      stopStreamRef.current = apiClient.streamWikiTask(submitted.task_id, {
+        onProgress: (st) => {
+          setTaskStatus(st);
+        },
+        onDone: async (st) => {
+          setTaskStatus(st);
+          try {
+            const idx = await apiClient.repoIndexStatus(rawUrl);
+            if (idx?.repo_id) {
+              navigate(`/repo/${idx.repo_id}`);
+              return;
+            }
+          } catch (_) {}
+          const list = await apiClient.listRepos().catch(() => null);
+          const found = list?.repositories?.find((r) => `${r.owner}/${r.name}`.toLowerCase() === repoName.toLowerCase());
+          if (found) {
+            navigate(`/repo/${found.id}`);
+          } else {
+            setIsGenerating(false);
+          }
+        },
+        onError: (err) => {
+          setIsGenerating(false);
+          setErrorMessage(err?.message || 'Wiki generation failed.');
+        },
+      });
     } catch (err) {
-      clearTimeout(s2);
-      clearTimeout(s3);
-      clearTimeout(s4);
-      setIsReading(false);
-      const parts = [err.message || 'Failed to index repository.'];
+      setIsGenerating(false);
+      const parts = [err.message || 'Failed to start wiki generation.'];
       if (err.hint) parts.push(err.hint);
       if (err.requestId) parts.push(`ref: ${err.requestId}`);
       setErrorMessage(parts.join(' — '));
     }
   };
 
-  const handleCancel = () => {
-    if (abortControllerRef.current) {
-      abortControllerRef.current.abort();
-    }
-    setIsReading(false);
+  const handleQuickIndex = async (targetUrl) => {
+    const rawUrl = (targetUrl || url).trim();
+    if (!rawUrl) return;
     setErrorMessage('');
+    setIsGenerating(true);
+    setRepoDisplayName(rawUrl);
+    setTaskStatus({ status: 'indexing', pages_done: 0, pages_total: 0, current_page_ids: [] });
+    try {
+      const res = await apiClient.indexRepo(rawUrl);
+      navigate(`/repo/${res.data.repo_id}`);
+    } catch (err) {
+      setIsGenerating(false);
+      setErrorMessage(err.message || 'Failed to index repository.');
+    }
   };
 
-  // ----------------------------------------------------
-  // SCREEN 2: Reading the repo
-  // ----------------------------------------------------
-  if (isReading) {
+  const handleCancel = () => {
+    stopStreamRef.current?.();
+    setIsGenerating(false);
+    setTaskStatus(null);
+  };
+
+  if (isGenerating) {
+    const done = taskStatus?.pages_done || 0;
+    const total = taskStatus?.pages_total || 0;
+    const pct = total > 0 ? Math.min(95, Math.round((done / total) * 100)) : 20;
+
     return (
-      <div className="h-screen overflow-hidden flex flex-col bg-[#0A0A0B] text-[#ECECEE] font-['Inter',system-ui,sans-serif]">
-        {/* Top Navbar */}
-        <div className="h-[72px] flex-none box-border flex items-center justify-between px-6 sm:px-8 border-b border-[#232328] bg-[#0D0D10]">
-          <div className="flex items-center gap-3.5">
-            <span className="font-extrabold text-[19px] sm:text-[20px] text-[#ECECEE] tracking-tight">
-              RepoAsk
-            </span>
-            <span className="border border-[#2A2A30] rounded-full px-3.5 py-1 text-xs font-medium text-[#ECECEE] bg-[#131316]">
-              {readingRepoName} · main
+      <div className="min-h-screen flex flex-col bg-[#0A0A0B] text-[#ECECEE]">
+        <header className="h-[68px] flex items-center justify-between px-6 sm:px-8 border-b border-[#232328] bg-[#0D0D10]">
+          <div className="flex items-center gap-3">
+            <BookOpen className="w-5 h-5 text-[#4ADE80]" />
+            <span className="font-bold text-lg tracking-tight">RepoAsk</span>
+            <span className="text-xs px-2.5 py-0.5 rounded-full bg-[#131316] border border-[#2A2A30] text-[#A1A1AA]">
+              {repoDisplayName}
             </span>
           </div>
           <button
             onClick={handleCancel}
-            className="px-4 py-2 rounded-lg text-xs font-medium text-[#D4D4DA] hover:text-white bg-[#141418] hover:bg-[#1E1E24] border border-[#27272F] transition-all cursor-pointer"
+            className="px-3.5 py-1.5 rounded-lg text-xs font-medium text-[#D4D4DA] hover:text-white bg-[#141418] hover:bg-[#1E1E24] border border-[#27272F] cursor-pointer"
           >
             Cancel
           </button>
-        </div>
+        </header>
 
-        {/* Center Card */}
-        <div className="flex-1 flex items-center justify-center p-6">
-          <div className="w-full max-w-[580px] p-7 md:p-8 flex flex-col gap-5 shadow-2xl bg-[#0D0D10] border border-[#232328] rounded-2xl">
-            <div>
-              <div className="text-[11px] font-bold tracking-wider uppercase text-[#8B8B95] mb-1.5">Step 2 of 3</div>
-              <h1 className="m-0 text-2xl font-bold text-[#ECECEE]">
-                Reading {readingRepoName}
-              </h1>
-              <p className="mt-1.5 mb-0 text-[13.5px] text-[#A1A1AA]">
-                About {estimatedSeconds} seconds remaining.
-              </p>
+        <main className="flex-1 flex items-center justify-center p-6">
+          <div className="w-full max-w-[560px] p-7 bg-[#0D0D10] border border-[#232328] rounded-2xl shadow-2xl space-y-5">
+            <div className="flex items-center gap-3">
+              <Loader2 className="w-5 h-5 text-[#4ADE80] animate-spin" />
+              <div>
+                <h1 className="text-xl font-bold text-[#ECECEE]">Generating Wiki for {repoDisplayName}</h1>
+                <p className="text-xs text-[#A1A1AA] mt-0.5">
+                  LangGraph pipeline: ingest → plan_wiki → parallel generate_page → save_cache
+                </p>
+              </div>
             </div>
 
-            {/* Progress Bar */}
-            <div className="h-1.5 rounded-full bg-[#1F1F24] overflow-hidden">
+            <div className="w-full h-2 bg-[#18181B] rounded-full overflow-hidden">
               <div
-                className="h-1.5 rounded-full bg-[#4ADE80] transition-all duration-500 ease-out"
-                style={{ width: `${progressPercent}%` }}
+                className="h-full bg-[#4ADE80] transition-all duration-500"
+                style={{ width: `${pct}%` }}
               />
             </div>
 
-            {/* Steps Checklist */}
-            <div className="flex flex-col divide-y divide-[#1B1B20]">
-              {/* Step 1 */}
-              <div className="flex gap-3 items-center py-2.5">
-                <CheckCircle2 size={18} className="text-[#4ADE80] flex-none" />
-                <div>
-                  <div className="text-[14px] font-semibold text-[#ECECEE]">
-                    Downloaded repository
-                  </div>
-                  <div className="text-[12px] text-[#8B8B95]">
-                    {filesFound} files found
-                  </div>
-                </div>
-              </div>
-
-              {/* Step 2 */}
-              <div className="flex gap-3 items-center py-2.5">
-                {readingStep >= 2 ? (
-                  <CheckCircle2 size={18} className="text-[#4ADE80] flex-none" />
-                ) : (
-                  <div className="w-[18px] h-[18px] rounded-full border border-[#2E2E36] flex-none" />
-                )}
-                <div>
-                  <div className={`text-[14px] font-semibold ${readingStep >= 2 ? 'text-[#ECECEE]' : 'text-[#6B6B75]'}`}>
-                    Filtered non-code files
-                  </div>
-                  <div className="text-[12px] text-[#8B8B95]">
-                    Skipped build files and locks
-                  </div>
-                </div>
-              </div>
-
-              {/* Step 3 */}
-              <div className="flex gap-3 items-center py-2.5">
-                {readingStep > 3 ? (
-                  <CheckCircle2 size={18} className="text-[#4ADE80] flex-none" />
-                ) : readingStep === 3 ? (
-                  <div className="w-[18px] h-[18px] rounded-full border-2 border-[#26262C] border-t-[#4ADE80] animate-spin flex-none" />
-                ) : (
-                  <div className="w-[18px] h-[18px] rounded-full border border-[#2E2E36] flex-none" />
-                )}
-                <div>
-                  <div className={`text-[14px] font-semibold ${readingStep >= 3 ? 'text-[#ECECEE]' : 'text-[#6B6B75]'}`}>
-                    Chunked code by language
-                  </div>
-                  <div className="text-[12px] text-[#8B8B95]">
-                    {readingStep >= 3 ? 'Language-aware AST splitting' : 'Pending'}
-                  </div>
-                </div>
-              </div>
-
-              {/* Step 4 */}
-              <div className="flex gap-3 items-center py-2.5">
-                {readingStep > 4 ? (
-                  <CheckCircle2 size={18} className="text-[#4ADE80] flex-none" />
-                ) : readingStep === 4 ? (
-                  <div className="w-[18px] h-[18px] rounded-full border-2 border-[#26262C] border-t-[#4ADE80] animate-spin flex-none" />
-                ) : (
-                  <div className="w-[18px] h-[18px] rounded-full border border-[#2E2E36] flex-none" />
-                )}
-                <div>
-                  <div className={`text-[14px] font-semibold ${readingStep >= 4 ? 'text-[#ECECEE]' : 'text-[#6B6B75]'}`}>
-                    Generated embeddings
-                  </div>
-                  <div className="text-[12px] text-[#8B8B95]">
-                    {readingStep >= 4 ? 'FastEmbed in-process indexing' : 'Pending'}
-                  </div>
-                </div>
-              </div>
-
-              {/* Step 5 */}
-              <div className="flex gap-3 items-center py-2.5">
-                {readingStep === 5 ? (
-                  <CheckCircle2 size={18} className="text-[#4ADE80] flex-none" />
-                ) : (
-                  <div className="w-[18px] h-[18px] rounded-full border border-[#2E2E36] flex-none" />
-                )}
-                <div>
-                  <div className={`text-[14px] font-semibold ${readingStep === 5 ? 'text-[#ECECEE]' : 'text-[#6B6B75]'}`}>
-                    Ready to answer
-                  </div>
-                  <div className="text-[12px] text-[#8B8B95]">
-                    {readingStep === 5 ? 'Ready' : 'Pending'}
-                  </div>
-                </div>
-              </div>
+            <div className="flex items-center justify-between text-xs text-[#A1A1AA]">
+              <span className="capitalize">Status: {taskStatus?.status || 'queued'}</span>
+              <span>{total > 0 ? `${done} / ${total} pages` : 'Planning outline...'}</span>
             </div>
 
-            <div className="border-t border-[#1F1F24] pt-3 text-[12px] text-[#8B8B95]">
-              Read-only index. No repository changes.
-            </div>
+            {taskStatus?.current_page_ids?.length > 0 && (
+              <div className="flex flex-wrap gap-1.5 pt-1">
+                {taskStatus.current_page_ids.map((pid) => (
+                  <span key={pid} className="text-[11px] px-2.5 py-0.5 rounded-md bg-[#12261A] text-[#4ADE80] border border-[#1E3A2A]">
+                    Writing: {pid}
+                  </span>
+                ))}
+              </div>
+            )}
           </div>
-        </div>
+        </main>
       </div>
     );
   }
 
-  // ----------------------------------------------------
-  // SCREEN 1: Home (Fit without page scroll)
-  // ----------------------------------------------------
   return (
-    <div className="h-screen overflow-hidden flex flex-col justify-between bg-[#0A0A0B] text-[#ECECEE] font-['Inter',system-ui,sans-serif]">
-      {/* Top Navbar */}
-      <div className="h-[72px] flex-none box-border flex items-center justify-between px-6 sm:px-8 border-b border-[#232328] bg-[#0D0D10]">
+    <div className="min-h-screen flex flex-col bg-[#0A0A0B] text-[#ECECEE]">
+      {/* DeepWiki-style Header */}
+      <header className="h-[68px] flex items-center justify-between px-6 sm:px-10 border-b border-[#1E1E24] bg-[#0D0D10]/80 backdrop-blur">
         <div className="flex items-center gap-2.5">
-          <span className="font-extrabold text-[19px] sm:text-[20px] text-[#ECECEE] tracking-tight">
-            RepoAsk
+          <div className="w-8 h-8 rounded-lg bg-[#12261A] border border-[#1E3A2A] flex items-center justify-center">
+            <BookOpen className="w-4 h-4 text-[#4ADE80]" />
+          </div>
+          <span className="font-bold text-lg tracking-tight">RepoAsk</span>
+          <span className="text-[11px] font-medium px-2 py-0.5 rounded-full bg-[#18181B] border border-[#27272A] text-[#A1A1AA]">
+            DeepWiki UI
           </span>
         </div>
-        <div className="flex items-center gap-2 text-sm">
-          <button
-            type="button"
-            onClick={() => {
-              const el = document.getElementById('features-strip');
-              el?.scrollIntoView({ behavior: 'smooth' });
-            }}
-            className="px-4 py-2 rounded-lg text-[13px] font-medium text-[#A1A1AA] hover:text-[#4ADE80] hover:bg-[#141418] transition-all cursor-pointer"
-          >
-            How it works
-          </button>
-          <button
-            type="button"
-            onClick={() => setShowSupportedModal(true)}
-            className="px-4 py-2 rounded-lg text-[13px] font-medium text-[#A1A1AA] hover:text-[#4ADE80] hover:bg-[#141418] transition-all cursor-pointer"
-          >
-            Supported repos
-          </button>
+        <div className="flex items-center gap-3 text-xs text-[#A1A1AA]">
+          <span>{wikiProjects.length} Wikis</span>
+          <span>·</span>
+          <span>{recentRepos.length} Repos Indexed</span>
         </div>
-      </div>
+      </header>
 
-      {/* Main Center Content (Balanced Vertical Rhythm, No Scroll) */}
-      <div className="flex-1 flex flex-col items-center justify-center px-6 max-w-[880px] mx-auto w-full gap-5">
-        
-        {/* Hero Title & Subtitle */}
-        <div className="text-center flex flex-col gap-2">
-          <h1 className="m-0 text-[34px] sm:text-[44px] md:text-[48px] leading-[1.12] font-extrabold tracking-[-0.025em] text-[#ECECEE]">
-            Ask any GitHub repo <span className="text-[#4ADE80]">anything.</span>
+      {/* Hero Section */}
+      <main className="flex-1 max-w-5xl w-full mx-auto px-6 py-14 flex flex-col gap-12">
+        <section className="text-center max-w-2xl mx-auto space-y-5">
+          <div className="inline-flex items-center gap-2 px-3 py-1 rounded-full bg-[#131316] border border-[#27272F] text-xs text-[#A1A1AA]">
+            <Sparkles className="w-3.5 h-3.5 text-[#4ADE80]" />
+            <span>LangGraph Wiki Generation + 7-Node Cited Q&amp;A</span>
+          </div>
+          <h1 className="text-3xl sm:text-5xl font-extrabold tracking-tight text-[#FAFAFA]">
+            Which repo would you like to understand?
           </h1>
-          <p className="m-0 text-[15px] sm:text-[16px] leading-relaxed text-[#A1A1AA] max-w-[540px] mx-auto">
-            Paste a link. Get clear answers as short documents with diagrams. No code to read.
+          <p className="text-sm sm:text-base text-[#A1A1AA]">
+            Paste any public GitHub repository URL to generate a structured multi-page wiki with Mermaid diagrams and verified file-and-line citations.
           </p>
-        </div>
 
-        {/* Input Bar */}
-        <form
-          onSubmit={(e) => {
-            e.preventDefault();
-            handleStartAnalysis();
-          }}
-          autoComplete="off"
-          className="flex flex-col sm:flex-row gap-2.5 w-full max-w-[720px]"
-        >
-          <label htmlFor="repo" className="sr-only">
-            GitHub repository link
-          </label>
-          <div className="flex-1 flex items-center bg-[#101013] border border-[#27272F] focus-within:border-[#4ADE80] focus-within:ring-2 focus-within:ring-[#4ADE80]/20 rounded-xl px-4 min-h-[50px] transition-all shadow-sm">
-            <Github size={18} className="text-[#71717A] flex-none mr-3" />
-            <input
-              id="repo"
-              name="repo_url_input"
-              type="url"
-              autoComplete="off"
-              autoCorrect="off"
-              autoCapitalize="off"
-              spellCheck="false"
-              value={url}
-              onChange={(e) => setUrl(e.target.value)}
-              placeholder="https://github.com/owner/repository"
-              className="w-full bg-transparent text-[15px] text-[#ECECEE] placeholder-[#5A5A66] outline-none"
-            />
-          </div>
-          <button
-            type="submit"
-            className="min-h-[50px] px-6 border border-[#4ADE80] bg-[#4ADE80] text-[#052E16] rounded-xl text-[14.5px] font-bold hover:bg-[#86EFAC] hover:border-[#86EFAC] transition-all cursor-pointer flex items-center justify-center gap-2 active:scale-[0.98] shadow-sm flex-none"
+          <form
+            onSubmit={(e) => {
+              e.preventDefault();
+              handleGenerateWiki();
+            }}
+            className="mt-6 flex flex-col sm:flex-row gap-2.5"
           >
-            <span>Analyze repo</span>
-            <ArrowRight size={16} />
-          </button>
-        </form>
+            <div className="flex-1 relative">
+              <Github className="w-4 h-4 text-[#71717A] absolute left-3.5 top-1/2 -translate-y-1/2" />
+              <input
+                type="text"
+                value={url}
+                onChange={(e) => setUrl(e.target.value)}
+                placeholder="https://github.com/owner/repository"
+                className="w-full h-12 pl-10 pr-4 rounded-xl bg-[#121215] border border-[#27272F] text-sm text-[#ECECEE] placeholder:text-[#71717A] focus:outline-none focus:border-[#4ADE80]"
+              />
+            </div>
+            <button
+              type="submit"
+              className="h-12 px-5 rounded-xl bg-[#4ADE80] hover:bg-[#3FCF72] text-[#052E16] font-semibold text-sm flex items-center justify-center gap-2 transition-colors cursor-pointer whitespace-nowrap"
+            >
+              <span>Generate Wiki</span>
+              <ArrowRight className="w-4 h-4" />
+            </button>
+            <button
+              type="button"
+              onClick={() => handleQuickIndex()}
+              className="h-12 px-4 rounded-xl bg-[#141418] hover:bg-[#1E1E24] border border-[#27272F] text-[#D4D4DA] font-medium text-sm transition-colors cursor-pointer whitespace-nowrap"
+            >
+              Quick Ask
+            </button>
+          </form>
 
-        {errorMessage && (
-          <div className="text-xs text-[#F87171] bg-[#2A1315] border border-[#F87171]/40 rounded-lg px-4 py-2.5 max-w-[720px] w-full text-center">
-            {errorMessage}
+          {errorMessage && (
+            <div className="p-3 rounded-xl bg-[#7F1D1D]/30 border border-[#991B1B] text-xs text-[#FCA5A5] text-left">
+              {errorMessage}
+            </div>
+          )}
+
+          {/* Sample Repos */}
+          <div className="flex flex-wrap items-center justify-center gap-2 pt-2">
+            <span className="text-xs text-[#71717A]">Try:</span>
+            {SAMPLE_REPOS.map((s) => (
+              <button
+                key={s.name}
+                type="button"
+                onClick={() => {
+                  setUrl(s.url);
+                  handleGenerateWiki(s.url);
+                }}
+                className="text-xs px-3 py-1 rounded-full bg-[#131316] hover:bg-[#1C1C22] border border-[#27272F] text-[#D4D4DA] transition-colors cursor-pointer"
+              >
+                {s.name}
+              </button>
+            ))}
           </div>
+        </section>
+
+        {/* Processed Wikis & Indexed Repositories Grid */}
+        {recentRepos.length > 0 && (
+          <section className="space-y-4">
+            <div className="flex items-center justify-between">
+              <div className="flex items-center gap-2">
+                <Layers className="w-4 h-4 text-[#4ADE80]" />
+                <h2 className="text-sm font-semibold uppercase tracking-wider text-[#A1A1AA]">
+                  Processed Repositories
+                </h2>
+              </div>
+              <span className="text-xs text-[#71717A]">{recentRepos.length} available</span>
+            </div>
+
+            <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-3 gap-3.5">
+              {recentRepos.map((repo) => {
+                const fullName = `${repo.owner}/${repo.name}`;
+                const hasWiki = wikiSet.has(fullName.toLowerCase());
+                return (
+                  <button
+                    key={repo.id}
+                    onClick={() => navigate(`/repo/${repo.id}`)}
+                    className="group text-left p-4 rounded-xl bg-[#0D0D10] hover:bg-[#141418] border border-[#232328] hover:border-[#34343D] transition-all flex flex-col justify-between gap-3 cursor-pointer"
+                  >
+                    <div className="flex items-start justify-between gap-2">
+                      <div className="flex items-center gap-2 min-w-0">
+                        <FolderGit2 className="w-4 h-4 text-[#A1A1AA] group-hover:text-[#4ADE80] flex-none" />
+                        <span className="font-semibold text-sm text-[#ECECEE] truncate">{fullName}</span>
+                      </div>
+                      <span
+                        className={`text-[10px] font-medium px-2 py-0.5 rounded-full flex-none ${
+                          hasWiki
+                            ? 'bg-[#12261A] text-[#4ADE80] border border-[#1E3A2A]'
+                            : 'bg-[#18181B] text-[#A1A1AA] border border-[#27272A]'
+                        }`}
+                      >
+                        {hasWiki ? 'Wiki Ready' : 'Indexed'}
+                      </span>
+                    </div>
+                    <div className="flex items-center justify-between text-xs text-[#71717A]">
+                      <span className="flex items-center gap-1">
+                        <CheckCircle2 className="w-3.5 h-3.5 text-[#4ADE80]" />
+                        Ready to explore
+                      </span>
+                      <ArrowRight className="w-3.5 h-3.5 opacity-0 group-hover:opacity-100 transition-opacity text-[#4ADE80]" />
+                    </div>
+                  </button>
+                );
+              })}
+            </div>
+          </section>
         )}
-
-        {/* Quick Launch Pills (Recent or Samples) */}
-        <div className="flex flex-wrap gap-2 items-center justify-center text-[12.5px] text-[#8B8B95]">
-          <span className="font-medium text-[#71717A]">
-            {recentRepos.length > 0 ? 'Recent / Samples:' : 'Try one:'}
-          </span>
-          {recentRepos.length > 0
-            ? recentRepos.slice(0, 3).map((repo) => (
-                <button
-                  key={repo.id}
-                  type="button"
-                  onClick={() => navigate(`/repo/${repo.id}`)}
-                  className="flex items-center gap-1.5 px-3 py-1 rounded-md text-[12px] font-medium text-[#D4D4DA] hover:text-[#4ADE80] bg-[#121216] hover:bg-[#142318] border border-[#232328] hover:border-[#27673D] transition-all cursor-pointer group"
-                >
-                  <FolderGit2 size={13} className="text-[#71717A] group-hover:text-[#4ADE80] transition-colors" />
-                  <span>{repo.name}</span>
-                </button>
-              ))
-            : SAMPLE_REPOS.map((sample) => (
-                <button
-                  key={sample.name}
-                  type="button"
-                  onClick={() => {
-                    setUrl(sample.url);
-                    handleStartAnalysis(sample.url);
-                  }}
-                  className="px-2.5 py-1 rounded-md text-[12px] font-medium text-[#C4C4CC] hover:text-white bg-[#121216] hover:bg-[#1A1A22] border border-[#232328] hover:border-[#383842] transition-all cursor-pointer active:scale-[0.98]"
-                >
-                  {sample.name}
-                </button>
-              ))}
-        </div>
-
-        {/* 3 Value Proposition Cards (Compact) */}
-        <div
-          id="features-strip"
-          className="grid grid-cols-1 md:grid-cols-3 gap-3 w-full max-w-[880px] text-left mt-1"
-        >
-          <div className="p-4 rounded-xl bg-[#0D0D10] border border-[#202026] hover:border-[#27673D] hover:bg-[#0F1411] transition-all duration-200 shadow-xs flex flex-col gap-1.5">
-            <div className="flex items-center gap-2">
-              <div className="w-6 h-6 rounded-md bg-[#12261A] border border-[#1F5A38] flex items-center justify-center text-[#4ADE80]">
-                <BookOpen size={13} />
-              </div>
-              <div className="text-[14px] font-semibold text-[#ECECEE]">
-                Plain-language answers
-              </div>
-            </div>
-            <div className="text-[12.5px] leading-relaxed text-[#8B8B95]">
-              Short documents with verified citations. No code to read.
-            </div>
-          </div>
-
-          <div className="p-4 rounded-xl bg-[#0D0D10] border border-[#202026] hover:border-[#27673D] hover:bg-[#0F1411] transition-all duration-200 shadow-xs flex flex-col gap-1.5">
-            <div className="flex items-center gap-2">
-              <div className="w-6 h-6 rounded-md bg-[#12261A] border border-[#1F5A38] flex items-center justify-center text-[#4ADE80]">
-                <GitBranch size={13} />
-              </div>
-              <div className="text-[14px] font-semibold text-[#ECECEE]">
-                Diagrams when they help
-              </div>
-            </div>
-            <div className="text-[12.5px] leading-relaxed text-[#8B8B95]">
-              Flowcharts for processes, tables for structured data.
-            </div>
-          </div>
-
-          <div className="p-4 rounded-xl bg-[#0D0D10] border border-[#202026] hover:border-[#27673D] hover:bg-[#0F1411] transition-all duration-200 shadow-xs flex flex-col gap-1.5">
-            <div className="flex items-center gap-2">
-              <div className="w-6 h-6 rounded-md bg-[#12261A] border border-[#1F5A38] flex items-center justify-center text-[#4ADE80]">
-                <ShieldCheck size={13} />
-              </div>
-              <div className="text-[14px] font-semibold text-[#ECECEE]">
-                Checked against the repo
-              </div>
-            </div>
-            <div className="text-[12.5px] leading-relaxed text-[#8B8B95]">
-              Every statement checked against actual files and line numbers.
-            </div>
-          </div>
-        </div>
-      </div>
-
-      {/* Clean Footer */}
-      <div className="flex-none pb-4 text-center text-[11.5px] text-[#6B6B75]">
-        Public GitHub repositories only. Python, JavaScript, TypeScript, Go, Rust, Java, C/C++.
-      </div>
-
-      {/* Supported Repos Modal */}
-      {showSupportedModal && (
-        <div className="fixed inset-0 z-50 flex items-center justify-center p-4 bg-black/75 backdrop-blur-xs animate-in fade-in duration-150">
-          <div className="bg-[#0F0F12] border border-[#26262C] rounded-2xl max-w-[480px] w-full p-5 shadow-2xl flex flex-col gap-3.5">
-            <div className="flex items-center justify-between pb-2.5 border-b border-[#202026]">
-              <div className="text-[16px] font-bold text-[#ECECEE]">Supported Repositories</div>
-              <button
-                type="button"
-                onClick={() => setShowSupportedModal(false)}
-                className="text-[#8B8B95] hover:text-[#ECECEE] p-1 rounded-md transition-colors cursor-pointer"
-              >
-                <X size={17} />
-              </button>
-            </div>
-            <div className="flex flex-col gap-2.5 text-[13.5px] text-[#D4D4DA] leading-relaxed">
-              <p className="m-0 text-[#8B8B95] text-[13px]">
-                RepoAsk indexes public GitHub repositories and splits code into language-aware chunks.
-              </p>
-              <div className="grid grid-cols-2 gap-2 mt-1">
-                <div className="p-2.5 rounded-lg bg-[#141418] border border-[#202026]">
-                  <div className="text-[11px] font-semibold text-[#4ADE80] uppercase">Languages</div>
-                  <div className="text-[12px] text-[#ECECEE] mt-1 font-mono">Python, JS, TS, Go, Rust, C/C++, Java</div>
-                </div>
-                <div className="p-2.5 rounded-lg bg-[#141418] border border-[#202026]">
-                  <div className="text-[11px] font-semibold text-[#4ADE80] uppercase">Formats</div>
-                  <div className="text-[12px] text-[#ECECEE] mt-1 font-mono">Markdown, JSON, YAML, TOML, SQL, HTML</div>
-                </div>
-              </div>
-            </div>
-            <div className="flex justify-end pt-2">
-              <button
-                type="button"
-                onClick={() => setShowSupportedModal(false)}
-                className="px-4 py-1.5 rounded-lg text-[13px] font-semibold text-[#052E16] bg-[#4ADE80] hover:bg-[#86EFAC] transition-colors cursor-pointer"
-              >
-                Close
-              </button>
-            </div>
-          </div>
-        </div>
-      )}
+      </main>
     </div>
   );
 }

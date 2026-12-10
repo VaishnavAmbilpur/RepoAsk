@@ -684,3 +684,230 @@ def fetch_file(repo_id: str, path: str, start: int = 1, end: int = 0):
         return get_file_content(repo_id, path, start, end)
     except Exception as exc:
         raise AppError(ErrorCode.REPO_NOT_FOUND, str(exc))
+
+
+# ── Mini-DeepWiki Endpoints ──────────────────────────────────────────────────
+
+@app.get("/models/config")
+def get_models_config():
+    """Return available LLM providers/models configured in app/llm.py."""
+    model_id = os.getenv("OPENROUTER_MODEL", "nvidia/nemotron-3-ultra-550b-a55b:free")
+    return {
+        "providers": [
+            {
+                "id": "openrouter",
+                "name": "OpenRouter",
+                "models": [{"id": model_id, "name": model_id}],
+                "supportsCustomModel": False,
+            }
+        ],
+        "defaultProvider": "openrouter",
+    }
+
+
+@app.get("/lang/config")
+def get_lang_config():
+    return {"supported_languages": ["en"], "default": "en"}
+
+
+@app.get("/repo/index/status")
+def repo_index_status(repo_url: str):
+    """Check whether a repository URL is already indexed in DB."""
+    from app.ingest import parse_github_url
+
+    parsed = parse_github_url(repo_url)
+    if not parsed:
+        return {"ready": False}
+    _, _, clean_url = parsed
+    client = get_db()
+    try:
+        rows = client.execute("SELECT id FROM repositories WHERE url = ?", [clean_url]).rows
+        return {"ready": bool(rows), "repo_id": str(rows[0][0]) if rows else None}
+    finally:
+        client.close()
+
+
+@app.post("/repo/prepare")
+async def prepare_repo(request: Request):
+    """Wrap ingest_repository() with SSE heartbeats."""
+    from app.ingest import parse_github_url
+
+    body = await request.json()
+    repo_url = (body.get("repo_url") or body.get("url") or "").strip()
+    parsed = parse_github_url(repo_url)
+    if not parsed:
+        raise AppError(ErrorCode.URL_INVALID, "Invalid GitHub URL", "URL must be https://github.com/owner/repo")
+    _, _, clean_url = parsed
+
+    async def event_stream():
+        client = get_db()
+        try:
+            rows = client.execute("SELECT id FROM repositories WHERE url = ?", [clean_url]).rows
+        finally:
+            client.close()
+
+        if rows:
+            yield "event: ready\ndata: already indexed\n\n"
+            yield "event: done\ndata: ok\n\n"
+            return
+
+        task = asyncio.create_task(asyncio.to_thread(ingest_repository, clean_url))
+        elapsed = 0
+        try:
+            while not task.done():
+                await asyncio.sleep(2.0)
+                elapsed += 2
+                if not task.done():
+                    yield f"event: progress\ndata: {json.dumps({'elapsed_sec': elapsed})}\n\n"
+            await task
+            yield "event: done\ndata: ok\n\n"
+        except AppError as exc:
+            yield f"event: error\ndata: {json.dumps({'code': exc.code.value, 'message': exc.message})}\n\n"
+        except Exception as exc:
+            yield f"event: error\ndata: {json.dumps({'code': 'INTERNAL', 'message': str(exc)})}\n\n"
+
+    return StreamingResponse(
+        event_stream(),
+        media_type="text/event-stream",
+        headers={"Cache-Control": "no-cache", "X-Accel-Buffering": "no"},
+    )
+
+
+@app.post("/wiki/tasks")
+async def submit_wiki_task_endpoint(request: Request):
+    """Submit or join a background LangGraph wiki generation task."""
+    from app.schemas import WikiTaskSubmitRequest, WikiTaskSubmitResult
+    from app.wiki_graph import submit_wiki_task
+
+    ip = _get_client_ip(request)
+    retry = _check_rate_limit(ip)
+    if retry is not None:
+        raise AppError(ErrorCode.RATE_LIMITED, f"Rate limit exceeded. Retry in {retry}s.")
+
+    req = WikiTaskSubmitRequest.model_validate(await request.json())
+    task_id, status, already = submit_wiki_task(req.repo_url, language=req.language)
+    return WikiTaskSubmitResult(task_id=task_id, status=status, already_running=already)
+
+
+@app.get("/wiki/tasks")
+def get_all_wiki_tasks():
+    from app.schemas import WikiTaskSummary
+    from app.wiki_graph import list_wiki_tasks
+
+    return [WikiTaskSummary.model_validate(t) for t in list_wiki_tasks()]
+
+
+@app.get("/wiki/tasks/{task_id}")
+def get_single_wiki_task(task_id: str):
+    from app.schemas import WikiTaskStatus
+    from app.wiki_graph import get_wiki_task
+
+    task = get_wiki_task(task_id)
+    if not task:
+        raise AppError(ErrorCode.REPO_NOT_FOUND, f"Wiki task '{task_id}' not found")
+    return WikiTaskStatus.model_validate(task)
+
+
+@app.get("/wiki/tasks/{task_id}/stream")
+async def stream_wiki_task(task_id: str):
+    """Stream wiki generation task progress every 1s via SSE."""
+    from app.schemas import WikiTaskStatus
+    from app.wiki_graph import get_wiki_task
+
+    async def event_stream():
+        while True:
+            task = get_wiki_task(task_id)
+            if not task:
+                yield f"event: error\ndata: {json.dumps({'error': 'Task not found'})}\n\n"
+                return
+            payload = WikiTaskStatus.model_validate(task).model_dump_json()
+            if task["status"] == "completed":
+                yield f"event: done\ndata: {payload}\n\n"
+                return
+            if task["status"] == "failed":
+                yield f"event: error\ndata: {payload}\n\n"
+                return
+            yield f"event: progress\ndata: {payload}\n\n"
+            await asyncio.sleep(1.0)
+
+    return StreamingResponse(
+        event_stream(),
+        media_type="text/event-stream",
+        headers={"Cache-Control": "no-cache", "X-Accel-Buffering": "no"},
+    )
+
+
+@app.get("/api/wiki_cache")
+def get_wiki_cache(owner: str, repo: str, repo_type: str = "github", language: str = "en"):
+    from app.wiki_graph import load_wiki_cache
+
+    cached = load_wiki_cache(owner, repo, repo_type=repo_type, language=language)
+    return cached.model_dump() if cached else None
+
+
+@app.get("/api/processed_projects")
+def get_processed_projects():
+    from app.wiki_graph import list_processed_projects
+
+    return [p.model_dump() for p in list_processed_projects()]
+
+
+@app.post("/chat/completions/stream")
+async def chat_completions_stream(request: Request):
+    """Run RepoAsk's 7-node LangGraph and stream clean_answer tokens."""
+    from app.graph import run_repoask_graph
+    from app.ingest import parse_github_url
+    from app.schemas import ChatCompletionRequest
+
+    req = ChatCompletionRequest.model_validate(await request.json())
+    parsed = parse_github_url(req.repo_url)
+    if not parsed:
+        raise AppError(ErrorCode.URL_INVALID, "Invalid GitHub URL", "URL must be https://github.com/owner/repo")
+    _, _, clean_url = parsed
+    user_messages = [m.content for m in req.messages if m.role == "user" and m.content.strip()]
+    if not user_messages:
+        raise AppError(ErrorCode.URL_INVALID, "At least one user message is required")
+    question = user_messages[-1]
+
+    client = get_db()
+    try:
+        rows = client.execute("SELECT id FROM repositories WHERE url = ?", [clean_url]).rows
+    finally:
+        client.close()
+
+    if not rows:
+        raise AppError(ErrorCode.REPO_NOT_FOUND, "Repository is not indexed yet")
+    repo_id = str(rows[0][0])
+
+    async def token_stream():
+        res = await asyncio.to_thread(run_repoask_graph, repo_id, question)
+        answer = res.get("answer", "")
+        for i in range(0, len(answer), 60):
+            yield answer[i : i + 60]
+            await asyncio.sleep(0.01)
+
+    return StreamingResponse(token_stream(), media_type="text/plain")
+
+
+@app.post("/export/wiki")
+async def export_wiki(request: Request):
+    """Export WikiPage list as Markdown or JSON."""
+    from app.schemas import WikiExportRequest
+
+    req = WikiExportRequest.model_validate(await request.json())
+    if req.format == "json":
+        payload = json.dumps([p.model_dump() for p in req.pages], indent=2)
+        return Response(
+            content=payload,
+            media_type="application/json",
+            headers={"Content-Disposition": 'attachment; filename="wiki_export.json"'},
+        )
+
+    md_parts = [f"# {req.repo_url}\n"]
+    for p in req.pages:
+        md_parts.append(f"\n## {p.title}\n\n{p.content}\n")
+    return Response(
+        content="\n".join(md_parts),
+        media_type="text/markdown",
+        headers={"Content-Disposition": 'attachment; filename="wiki_export.md"'},
+    )
