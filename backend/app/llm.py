@@ -11,6 +11,7 @@ import json
 import logging
 import os
 import re
+import threading
 import time
 from contextvars import ContextVar
 from datetime import UTC, datetime
@@ -117,25 +118,27 @@ def check_budget_remaining() -> bool:
     return get_daily_usage() < get_daily_budget()
 
 
+_budget_lock = threading.Lock()
+
+
 def _check_and_increment_budget() -> None:
     day = _today_utc()
     budget = get_daily_budget()
-    client = get_db()
-    try:
-        rows = client.execute("SELECT llm_calls FROM usage WHERE day = ?", [day]).rows
-        current = int(rows[0][0]) if rows else 0
-        if current >= budget:
-            raise BudgetExceeded(f"Daily LLM budget ({budget}) reached")
-        if rows:
+    with _budget_lock:
+        client = get_db()
+        try:
+            client.execute(
+                "INSERT OR IGNORE INTO usage (day, llm_calls, embed_calls) VALUES (?, 0, 0)", [day]
+            )
+            rows = client.execute("SELECT llm_calls FROM usage WHERE day = ?", [day]).rows
+            current = int(rows[0][0]) if rows else 0
+            if current >= budget:
+                raise BudgetExceeded(f"Daily LLM budget ({budget}) reached")
             client.execute(
                 "UPDATE usage SET llm_calls = llm_calls + 1 WHERE day = ?", [day]
             )
-        else:
-            client.execute(
-                "INSERT INTO usage (day, llm_calls, embed_calls) VALUES (?, 1, 0)", [day]
-            )
-    finally:
-        client.close()
+        finally:
+            client.close()
 
 
 # ── Provider & model resolution ──────────────────────────────────────────────
