@@ -365,7 +365,7 @@ export default function AnswerView() {
                   </div>
 
                   <MarkdownRenderer
-                    content={activePage.content}
+                    content={activePage.content.replace(/^\s*#\s+[^\n]+\n+/, '')}
                     onCitationClick={(cit) => setSelectedCitation(cit)}
                   />
 
