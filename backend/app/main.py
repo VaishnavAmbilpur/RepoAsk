@@ -815,6 +815,7 @@ async def stream_wiki_task(task_id: str):
     from app.wiki_graph import get_wiki_task
 
     async def event_stream():
+        ticks = 0
         while True:
             task = get_wiki_task(task_id)
             if not task:
@@ -825,9 +826,12 @@ async def stream_wiki_task(task_id: str):
                 yield f"event: done\ndata: {payload}\n\n"
                 return
             if task["status"] == "failed":
-                yield f"event: error\ndata: {payload}\n\n"
+                yield f"event: error\ndata: {json.dumps({'error': task.get('error') or 'Wiki generation failed'})}\n\n"
                 return
             yield f"event: progress\ndata: {payload}\n\n"
+            ticks += 1
+            if ticks % 10 == 0:
+                yield ": ping\n\n"
             await asyncio.sleep(1.0)
 
     return StreamingResponse(

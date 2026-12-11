@@ -193,6 +193,19 @@ def init_db():
             );
         """)
 
+        # 7. Persistent Wiki Cache table (survives Render ephemeral disk resets)
+        client.execute("""
+            CREATE TABLE IF NOT EXISTS wiki_caches (
+                cache_key TEXT PRIMARY KEY,
+                owner TEXT NOT NULL,
+                repo TEXT NOT NULL,
+                repo_type TEXT NOT NULL DEFAULT 'github',
+                language TEXT NOT NULL DEFAULT 'en',
+                cache_json TEXT NOT NULL,
+                updated_at INTEGER NOT NULL
+            );
+        """)
+
         # Migration: add embed_model and embed_dim columns to repositories
         _migrate_embed_columns(client)
 

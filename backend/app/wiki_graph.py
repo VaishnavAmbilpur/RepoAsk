@@ -394,8 +394,26 @@ def save_cache_node(state: WikiGenState) -> dict:
     )
 
     WIKI_CACHE_DIR.mkdir(parents=True, exist_ok=True)
-    cache_path = WIKI_CACHE_DIR / _cache_filename(state["owner"], state["repo"], "github", state["language"])
-    cache_path.write_text(cache_data.model_dump_json(indent=2), encoding="utf-8")
+    cache_fname = _cache_filename(state["owner"], state["repo"], "github", state["language"])
+    cache_path = WIKI_CACHE_DIR / cache_fname
+    cache_json = cache_data.model_dump_json(indent=2)
+    cache_path.write_text(cache_json, encoding="utf-8")
+
+    # Persist in Turso/SQLite so wikis survive Render ephemeral disk resets
+    try:
+        client = get_db()
+        try:
+            client.execute(
+                """
+                INSERT OR REPLACE INTO wiki_caches (cache_key, owner, repo, repo_type, language, cache_json, updated_at)
+                VALUES (?, ?, ?, ?, ?, ?, ?)
+                """,
+                [cache_fname, state["owner"], state["repo"], "github", state["language"], cache_json, int(time.time())],
+            )
+        finally:
+            client.close()
+    except Exception as exc:
+        logger.warning("wiki_cache_db_save_failed key=%s reason=%s", cache_fname, exc)
 
     _update_task(
         state["task_id"],
@@ -441,7 +459,8 @@ def _run_wiki_task(task_id: str, repo_url: str, owner: str, repo: str, language:
                 "wiki_description": "",
                 "outline": [],
                 "pages": [],
-            }
+            },
+            config={"max_concurrency": 2},
         )
     except Exception as exc:
         logger.exception("wiki_task_failed task_id=%s", task_id)
@@ -494,41 +513,82 @@ def list_wiki_tasks() -> list[dict]:
 
 
 def load_wiki_cache(owner: str, repo: str, repo_type: str = "github", language: str = "en") -> WikiCacheData | None:
-    path = WIKI_CACHE_DIR / _cache_filename(owner, repo, repo_type, language)
-    if not path.is_file():
-        return None
+    cache_fname = _cache_filename(owner, repo, repo_type, language)
+    path = WIKI_CACHE_DIR / cache_fname
+    if path.is_file():
+        try:
+            return WikiCacheData.model_validate_json(path.read_text(encoding="utf-8"))
+        except Exception as exc:
+            logger.warning("wiki_cache_read_failed path=%s reason=%s", path, exc)
+
     try:
-        return WikiCacheData.model_validate_json(path.read_text(encoding="utf-8"))
+        client = get_db()
+        try:
+            rows = client.execute(
+                "SELECT cache_json FROM wiki_caches WHERE cache_key = ?",
+                [cache_fname],
+            ).rows
+        finally:
+            client.close()
+        if rows:
+            return WikiCacheData.model_validate_json(rows[0][0])
     except Exception as exc:
-        logger.warning("wiki_cache_read_failed path=%s reason=%s", path, exc)
-        return None
+        logger.warning("wiki_cache_db_read_failed key=%s reason=%s", cache_fname, exc)
+    return None
 
 
 def list_processed_projects() -> list[ProcessedProjectEntry]:
-    if not WIKI_CACHE_DIR.exists():
-        return []
     entries: list[ProcessedProjectEntry] = []
-    for f in sorted(WIKI_CACHE_DIR.glob("deepwiki_cache_*.json"), key=lambda p: p.stat().st_mtime, reverse=True):
+    seen_keys: set[str] = set()
+
+    try:
+        client = get_db()
         try:
-            data = WikiCacheData.model_validate_json(f.read_text(encoding="utf-8"))
-            if data.repo:
-                owner, repo, repo_type = data.repo.owner, data.repo.repo, data.repo.type
-            else:
-                parts = data.wiki_structure.id.split("/", 1)
-                owner = parts[0]
-                repo = parts[1] if len(parts) > 1 else parts[0]
-                repo_type = "github"
+            rows = client.execute(
+                "SELECT cache_key, owner, repo, repo_type, language, updated_at FROM wiki_caches ORDER BY updated_at DESC"
+            ).rows
+        finally:
+            client.close()
+        for cache_key, owner, repo, repo_type, language, updated_at in rows:
+            seen_keys.add(cache_key)
             entries.append(
                 ProcessedProjectEntry(
-                    id=f.name,
+                    id=cache_key,
                     owner=owner,
                     repo=repo,
                     name=f"{owner}/{repo}",
                     repo_type=repo_type,
-                    submittedAt=int(f.stat().st_mtime),
-                    language="en",
+                    submittedAt=int(updated_at),
+                    language=language,
                 )
             )
-        except Exception as exc:
-            logger.warning("processed_project_parse_failed file=%s reason=%s", f.name, exc)
+    except Exception as exc:
+        logger.warning("processed_projects_db_failed reason=%s", exc)
+
+    if WIKI_CACHE_DIR.exists():
+        for f in sorted(WIKI_CACHE_DIR.glob("deepwiki_cache_*.json"), key=lambda p: p.stat().st_mtime, reverse=True):
+            if f.name in seen_keys:
+                continue
+            try:
+                data = WikiCacheData.model_validate_json(f.read_text(encoding="utf-8"))
+                if data.repo:
+                    owner, repo, repo_type = data.repo.owner, data.repo.repo, data.repo.type
+                else:
+                    parts = data.wiki_structure.id.split("/", 1)
+                    owner = parts[0]
+                    repo = parts[1] if len(parts) > 1 else parts[0]
+                    repo_type = "github"
+                entries.append(
+                    ProcessedProjectEntry(
+                        id=f.name,
+                        owner=owner,
+                        repo=repo,
+                        name=f"{owner}/{repo}",
+                        repo_type=repo_type,
+                        submittedAt=int(f.stat().st_mtime),
+                        language="en",
+                    )
+                )
+            except Exception as exc:
+                logger.warning("processed_project_parse_failed file=%s reason=%s", f.name, exc)
     return entries
