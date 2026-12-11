@@ -498,6 +498,8 @@ export default function AnswerView() {
       {selectedCitation && (
         <FileViewerModal
           repoId={repoId}
+          repoUrl={repoInfo?.url}
+          branch={repoInfo?.branch || 'main'}
           citation={selectedCitation}
           onClose={() => setSelectedCitation(null)}
         />

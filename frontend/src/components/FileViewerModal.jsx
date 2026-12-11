@@ -1,7 +1,7 @@
 import React, { useEffect, useState } from 'react';
 import { apiClient } from '@/api/client';
 
-export default function FileViewerModal({ repoId, citation, onClose }) {
+export default function FileViewerModal({ repoId, repoUrl, branch = 'main', citation, onClose }) {
   const [data, setData] = useState(null);
   const [loading, setLoading] = useState(true);
   const [error, setError] = useState(null);
@@ -73,9 +73,9 @@ export default function FileViewerModal({ repoId, citation, onClose }) {
             )}
           </div>
           <div className="flex items-center gap-3">
-            {data?.path && (
+            {data?.path && repoUrl && (
               <a
-                href={`https://github.com/${repoId}/blob/main/${data.path}${data.start ? `#L${data.start}-L${data.end || data.start}` : ''}`}
+                href={`${repoUrl.replace(/\/+$/, '')}/blob/${branch}/${data.path.split('/').map(encodeURIComponent).join('/')}${data.start ? `#L${data.start}-L${data.end || data.start}` : ''}`}
                 target="_blank"
                 rel="noopener noreferrer"
                 className="text-xs text-[#4ADE80] hover:text-[#86EFAC] hover:underline"
