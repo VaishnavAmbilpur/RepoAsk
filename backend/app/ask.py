@@ -214,7 +214,7 @@ def _get_repo_index(repo_id: str) -> dict | None:
     return entry
 
 
-def search_code(repo_id: str, query: str, top_k: int | None = None) -> list:
+def search_code(repo_id: str, query: str, top_k: int | None = None, allow_abstain: bool = True) -> list:
     """Dual-Track search: routes to Global File-Tree aggregator or Local Hybrid search."""
     if top_k is None:
         top_k = int(os.getenv("TOP_K", "10"))
@@ -307,7 +307,7 @@ def search_code(repo_id: str, query: str, top_k: int | None = None) -> list:
         })
 
     scored_chunks.sort(key=lambda x: x["score"], reverse=True)
-    if abstain_threshold > 0 and scored_chunks and scored_chunks[0]["score"] < abstain_threshold:
+    if allow_abstain and abstain_threshold > 0 and scored_chunks and scored_chunks[0]["score"] < abstain_threshold:
         return []
     return scored_chunks[:top_k]
 

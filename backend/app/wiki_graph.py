@@ -267,7 +267,32 @@ def generate_page_node(payload: dict) -> dict:
             task["current_page_ids"].append(sec_id)
 
     query = f"{title} {desc} {' '.join(sec.get('relevant_files', []))}".strip()
-    chunks = search_code(repo_id, query, top_k=6)
+    chunks = search_code(repo_id, query, top_k=6, allow_abstain=False)
+
+    # Also include chunks from planner-specified relevant_files if not already retrieved
+    rel_files = sec.get("relevant_files") or []
+    if rel_files and len(chunks) < 6:
+        seen_paths = {c["path"] for c in chunks}
+        missing = [p for p in rel_files if p not in seen_paths][:3]
+        if missing:
+            client = get_db()
+            try:
+                placeholders = ",".join(["?" for _ in missing])
+                rows = client.execute(
+                    f"SELECT id, path, start_line, end_line, content FROM chunks WHERE repo_id = ? AND path IN ({placeholders}) ORDER BY start_line ASC",
+                    [repo_id] + missing,
+                ).rows
+                for r in rows[: 6 - len(chunks)]:
+                    chunks.append({
+                        "id": r[0],
+                        "path": r[1],
+                        "start_line": int(r[2]),
+                        "end_line": int(r[3]),
+                        "content": r[4],
+                        "score": 1.0,
+                    })
+            finally:
+                client.close()
 
     context_blocks = []
     valid_paths: list[str] = []
