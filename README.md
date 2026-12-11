@@ -37,6 +37,35 @@ flowchart LR
     QG -->|"Verified [path:start-end] citations"| U
 ```
 
+### 2.1 AI Pipeline (Ingestion, Hybrid RAG & Dual LangGraph)
+
+```mermaid
+flowchart TD
+    IN["GitHub Repo (depth=1, <=50 MB)"] --> CHK["AST / Language Chunking (<=120 chunks)"]
+    CHK --> EMB["fastembed (BAAI/bge-small-en-v1.5, 384-d) + BM25"]
+    EMB --> IDX[("Turso chunks + 3-Repo float32 LRU")]
+
+    subgraph Wiki["4-Node Wiki LangGraph (wiki_graph.py)"]
+        W1["1. ingest_node"] --> W2["2. plan_wiki_node (4-6 sections)"]
+        W2 -->|"Send (max_concurrency=2)"| W3["3. generate_page_node (0.70 Vec + 0.30 BM25 + Mermaid)"]
+        W3 --> W4["4. verify_citations -> save_cache_node (Turso + Disk)"]
+    end
+
+    subgraph QA["7-Node Q&A LangGraph (graph.py)"]
+        Q1["1. route (Global vs Local)"] --> Q2["2. retrieve (0.70 Vec + 0.30 BM25)"]
+        Q2 -->|"score < 0.50"| QAB["Abstain (0 LLM calls)"]
+        Q2 --> Q3["3. grade"]
+        Q3 -->|"weak (max 1)"| Q4["4. rewrite"] --> Q2
+        Q3 -->|"ok"| Q5["5. synthesize (<repo_context>)"]
+        Q5 --> Q6["6. check"]
+        Q6 -->|"fail (max 1)"| Q5
+        Q6 --> Q7["7. verify (strict=True) -> Cited Answer"]
+    end
+
+    IDX --> W3
+    IDX --> Q2
+```
+
 ---
 
 ## 3.0 User Flow
