@@ -108,3 +108,22 @@ def test_chat_completions_stream(fixed_embeddings):
     assert res.status_code == 200
     assert len(res.text.strip()) > 0
 
+
+def test_wiki_generate_page_strips_hallucinated_citations(fixed_embeddings, monkeypatch):
+    monkeypatch.setattr(
+        wiki_graph,
+        "call_llm",
+        lambda *a, **kw: "See [README.md:1-2] and [fake/missing.py:1-10].",
+    )
+    out = wiki_graph.generate_page_node({
+        "task_id": "t1",
+        "repo_id": REPO_ID,
+        "owner": "octocat",
+        "repo": "Hello-World",
+        "section": {"id": "overview", "title": "Overview", "description": "Summary", "relevant_files": ["README.md"]},
+    })
+    page = out["pages"][0]
+    assert "fake/missing.py" not in page["filePaths"]
+    assert "[fake/missing.py:1-10]" not in page["content"]
+    assert "README.md" in page["filePaths"]
+
