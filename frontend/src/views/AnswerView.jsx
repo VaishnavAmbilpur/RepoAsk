@@ -52,7 +52,8 @@ export default function AnswerView() {
         const repo = data?.repo || data;
         setRepoInfo(repo);
         if (repo?.owner && repo?.name) {
-          const cached = await apiClient.getWikiCache(repo.owner, repo.name);
+          const shortName = repo.name.includes('/') ? repo.name.split('/').pop() : repo.name;
+          const cached = await apiClient.getWikiCache(repo.owner, shortName);
           if (active && cached?.wiki_structure?.pages?.length) {
             setWikiCache(cached);
             setActivePageId(cached.wiki_structure.pages[0].id);
@@ -81,7 +82,8 @@ export default function AnswerView() {
       stopWikiStreamRef.current = apiClient.streamWikiTask(sub.task_id, {
         onProgress: (st) => setWikiProgress(st),
         onDone: async () => {
-          const cached = await apiClient.getWikiCache(repoInfo.owner, repoInfo.name);
+          const shortName = repoInfo.name.includes('/') ? repoInfo.name.split('/').pop() : repoInfo.name;
+          const cached = await apiClient.getWikiCache(repoInfo.owner, shortName);
           if (cached?.wiki_structure?.pages?.length) {
             setWikiCache(cached);
             setActivePageId(cached.wiki_structure.pages[0].id);
@@ -98,11 +100,12 @@ export default function AnswerView() {
 
   const handleExport = async (format) => {
     if (!wikiCache?.wiki_structure?.pages?.length || !repoInfo?.url) return;
+    const shortName = repoInfo.name.includes('/') ? repoInfo.name.split('/').pop() : repoInfo.name;
     const blob = await apiClient.exportWiki(repoInfo.url, wikiCache.wiki_structure.pages, format);
     const url = URL.createObjectURL(blob);
     const a = document.createElement('a');
     a.href = url;
-    a.download = `${repoInfo.name}-wiki.${format === 'json' ? 'json' : 'md'}`;
+    a.download = `${shortName}-wiki.${format === 'json' ? 'json' : 'md'}`;
     a.click();
     URL.revokeObjectURL(url);
   };
@@ -160,7 +163,9 @@ export default function AnswerView() {
 
   const pages = wikiCache?.wiki_structure?.pages || [];
   const activePage = pages.find((p) => p.id === activePageId) || pages[0] || null;
-  const repoDisplay = repoInfo ? `${repoInfo.owner}/${repoInfo.name}` : repoId;
+  const repoDisplay = repoInfo
+    ? (repoInfo.name?.includes('/') ? repoInfo.name : `${repoInfo.owner}/${repoInfo.name}`)
+    : repoId;
 
   return (
     <div className="h-screen flex flex-col bg-[#0A0A0B] text-[#ECECEE] overflow-hidden">
@@ -437,7 +442,7 @@ export default function AnswerView() {
                         ) : (
                           <Loader2 className="w-3.5 h-3.5 text-[#4ADE80] animate-spin" />
                         )}
-                        <span>{st.step}</span>
+                        <span>{st.message || st.step}</span>
                       </div>
                     ))}
                   </div>

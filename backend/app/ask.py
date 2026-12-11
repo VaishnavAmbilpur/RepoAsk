@@ -74,7 +74,13 @@ def classify_query_intent(query: str) -> dict:
         "architecture", "tech stack", "technologies", "structure", "components",
         "how is this built", "what libraries", "dependencies"
     ])
-    if is_arch:
+    is_overview = any(p in q for p in [
+        "what is this repo", "what is the repo", "what is this project",
+        "what is this codebase", "what does this repo", "what does this project",
+        "explain this repo", "tell me about this repo", "summarize this repo",
+        "repo about", "project about", "repository about",
+    ])
+    if is_arch or is_overview:
         return {"track": "global", "category": "architecture"}
 
     return {"track": "local", "category": "general"}

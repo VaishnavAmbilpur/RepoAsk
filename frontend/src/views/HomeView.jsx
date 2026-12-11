@@ -371,7 +371,7 @@ export default function HomeView() {
 
               <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-3 gap-4">
                 {recentRepos.map((repo) => {
-                  const fullName = `${repo.owner}/${repo.name}`;
+                  const fullName = repo.name?.includes('/') ? repo.name : `${repo.owner}/${repo.name}`;
                   const hasWiki = wikiSet.has(fullName.toLowerCase());
                   return (
                     <button
