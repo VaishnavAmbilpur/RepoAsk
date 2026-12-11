@@ -254,8 +254,16 @@ export default function AnswerView() {
         {sidebarOpen && (
           <aside className="w-64 flex-none border-r border-[#232328] bg-[#0D0D10] overflow-y-auto p-4 space-y-6">
             <div>
-              <div className="text-[11px] font-semibold uppercase tracking-wider text-[#71717A] mb-2.5">
-                Wiki Pages
+              <div className="flex items-center justify-between mb-2.5">
+                <div className="text-[11px] font-semibold uppercase tracking-wider text-[#71717A]">
+                  Wiki Pages
+                </div>
+                {pages.length > 0 && (
+                  <div className="flex items-center gap-2 text-[10px] text-[#71717A]" title="Page priority">
+                    <span className="inline-flex items-center gap-1"><span className="w-1.5 h-1.5 rounded-full bg-[#4ADE80]" />High</span>
+                    <span className="inline-flex items-center gap-1"><span className="w-1.5 h-1.5 rounded-full bg-[#FBBF24]" />Med</span>
+                  </div>
+                )}
               </div>
               {pages.length > 0 ? (
                 <div className="space-y-1">
@@ -281,7 +289,10 @@ export default function AnswerView() {
                             : 'text-[#D4D4DA] hover:bg-[#16161B]'
                         }`}
                       >
-                        <span className={`w-1.5 h-1.5 rounded-full flex-none ${dotColor}`} />
+                        <span
+                          className={`w-1.5 h-1.5 rounded-full flex-none ${dotColor}`}
+                          title={`${page.importance} priority`}
+                        />
                         <span className="truncate">{page.title}</span>
                       </button>
                     );
