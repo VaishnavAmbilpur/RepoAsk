@@ -79,6 +79,30 @@ export const apiClient = {
     return await res.json();
   },
 
+  async readyz(signal) {
+    const res = await fetch(`${BACKEND_URL}/readyz`, { signal });
+    const data = await res.json().catch(() => null);
+    return { ok: res.ok, status: res.status, data };
+  },
+
+  async getModelsConfig() {
+    const res = await fetch(`${BACKEND_URL}/models/config`);
+    if (!res.ok) return null;
+    return await res.json();
+  },
+
+  async getLangConfig() {
+    const res = await fetch(`${BACKEND_URL}/lang/config`);
+    if (!res.ok) return { supported_languages: ['en'], default: 'en' };
+    return await res.json();
+  },
+
+  async listWikiTasks() {
+    const res = await fetch(`${BACKEND_URL}/wiki/tasks`);
+    if (!res.ok) return [];
+    return await res.json();
+  },
+
   async listRepos() {
     return request('/repos');
   },
