@@ -2,7 +2,7 @@
 
 > Paste any public GitHub URL. Ask questions in plain English. Get grounded answers with verified file-and-line citations.
 
-**Live Demo:** `<DEMO_URL>` *(Render free tier sleeps after 15 min idle — first request may take ~60s to wake.)*
+**Live Demo:** `https://frontend-beta-nine-60xyslfzs1.vercel.app/` *(Render free tier sleeps after 15 min idle — first request may take ~60s to wake.)*
 
 ## Architecture
 
