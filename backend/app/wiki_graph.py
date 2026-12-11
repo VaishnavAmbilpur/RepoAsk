@@ -267,6 +267,51 @@ def fan_out_pages(state: WikiGenState) -> list[Send]:
     ]
 
 
+def _build_degraded_page(title: str, desc: str, chunks: list[dict], reason: str) -> str:
+    """Build a deterministic English summary + Mermaid diagram when LLM quota is unavailable."""
+    seen_files: list[str] = []
+    symbols: list[str] = []
+    routes: list[str] = []
+
+    for c in chunks:
+        p = c["path"]
+        if p not in seen_files:
+            seen_files.append(p)
+        text = c.get("content", "")
+        for m in re.findall(r"(?:def|class|function|const)\s+([A-Za-z_][A-Za-z0-9_]{2,})", text):
+            if m not in symbols and len(symbols) < 8:
+                symbols.append(m)
+        for method, rpath in re.findall(r"(?:router|app)\.(get|post|put|delete|patch)\(['\"]([^'\"]+)['\"]", text):
+            entry = f"`{method.upper()} {rpath}` ({p})"
+            if entry not in routes and len(routes) < 6:
+                routes.append(entry)
+
+    nodes_lines = [f'    ROOT["{title}"]']
+    for idx, fpath in enumerate(seen_files[:6], 1):
+        label = fpath.split("/")[-1]
+        nodes_lines.append(f'    F{idx}["{label}"]')
+        nodes_lines.append(f"    ROOT --> F{idx}")
+    mermaid_block = "```mermaid\nflowchart TD\n" + "\n".join(nodes_lines) + "\n```"
+
+    summary_parts = [f"This section covers **{title}** across `{len(seen_files)}` retrieved files."]
+    if symbols:
+        summary_parts.append("Key symbols observed: " + ", ".join(f"`{s}`" for s in symbols) + ".")
+    if routes:
+        summary_parts.append("Detected routes: " + ", ".join(routes) + ".")
+
+    snippets = "\n\n".join(
+        f"- **[{c['path']}:{c['start_line']}-{c['end_line']}]**\n```\n{c['content'][:300]}\n```"
+        for c in chunks[:4]
+    )
+    return (
+        f"# {title}\n\n"
+        f"> **Degraded mode ({reason}):** LLM quota was reached, so this page was assembled deterministically from indexed source files.\n\n"
+        f"## Summary\n\n{' '.join(summary_parts)}\n\n"
+        f"## Module Flow\n\n{mermaid_block}\n\n"
+        f"## Key Code References\n\n{snippets or 'No snippets available.'}\n"
+    )
+
+
 def generate_page_node(payload: dict) -> dict:
     """Retrieve code chunks for one section and synthesize Markdown + Mermaid documentation."""
     task_id = payload["task_id"]
@@ -368,15 +413,8 @@ def generate_page_node(payload: dict) -> dict:
         )
     except (BudgetExceeded, AppError) as exc:
         logger.warning("generate_page_degraded page=%s reason=%s", sec_id, exc)
-        snippets = "\n\n".join(
-            f"- **[{c['path']}:{c['start_line']}-{c['end_line']}]**\n```\n{c['content'][:300]}\n```"
-            for c in chunks[:3]
-        )
-        content = (
-            f"# {title}\n\n"
-            f"> {desc}\n\n"
-            f"## Key Code References\n\n{snippets or 'No snippets available.'}\n"
-        )
+        reason = exc.code.value if isinstance(exc, AppError) else "LLM_BUDGET"
+        content = _build_degraded_page(title, desc, chunks, reason)
 
     clean_content, verified_cits = verify_citations(repo_id, content, chunks, strict=False)
     verified_paths = []

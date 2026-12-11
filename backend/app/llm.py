@@ -101,7 +101,7 @@ def _today_utc() -> str:
 
 
 def get_daily_budget() -> int:
-    return int(os.getenv("LLM_DAILY_BUDGET", "40"))
+    return int(os.getenv("LLM_DAILY_BUDGET", "250"))
 
 
 def get_daily_usage(day: str | None = None) -> int:
@@ -151,19 +151,26 @@ _PROVIDER_BASE_URLS = {
 
 
 def _get_providers() -> list[str]:
-    raw = os.getenv("LLM_PROVIDERS", "openrouter")
-    return [p.strip().lower() for p in raw.split(",") if p.strip()]
+    explicit = os.getenv("LLM_PROVIDERS", "").strip()
+    if explicit:
+        return [p.strip().lower() for p in explicit.split(",") if p.strip()]
+    providers: list[str] = ["openrouter"]
+    if os.getenv("GROQ_API_KEY"):
+        providers.append("groq")
+    if os.getenv("GEMINI_API_KEY"):
+        providers.append("gemini")
+    return providers
 
 
 def _get_models_for_provider(provider: str) -> list[str]:
     if provider == "openrouter":
-        raw = os.getenv("OPENROUTER_MODELS") or os.getenv("OPENROUTER_MODEL", "")
+        raw = os.getenv("OPENROUTER_MODELS") or os.getenv("OPENROUTER_MODEL", "nvidia/nemotron-3-ultra-550b-a55b:free")
         return [m.strip() for m in raw.split(",") if m.strip()]
     if provider == "groq":
-        raw = os.getenv("GROQ_MODELS") or os.getenv("GROQ_MODEL", "")
+        raw = os.getenv("GROQ_MODELS") or os.getenv("GROQ_MODEL", "llama-3.3-70b-versatile")
         return [m.strip() for m in raw.split(",") if m.strip()]
     if provider == "gemini":
-        raw = os.getenv("GEMINI_MODELS") or os.getenv("GEMINI_MODEL", "")
+        raw = os.getenv("GEMINI_MODELS") or os.getenv("GEMINI_MODEL", "gemini-2.0-flash")
         return [m.strip() for m in raw.split(",") if m.strip()]
     return []
 
