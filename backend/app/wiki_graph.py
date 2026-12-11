@@ -152,11 +152,21 @@ def ingest_node(state: WikiGenState) -> dict:
     client = get_db()
     try:
         rows = client.execute("SELECT id FROM repositories WHERE url = ?", [clean_url]).rows
+        existing_id = str(rows[0][0]) if rows else None
+        chunk_count = 0
+        if existing_id:
+            cnt_rows = client.execute("SELECT COUNT(*) FROM chunks WHERE repo_id = ?", [existing_id]).rows
+            chunk_count = int(cnt_rows[0][0]) if cnt_rows else 0
+            if chunk_count == 0:
+                logger.warning("wiki_reingest_empty_chunks repo_id=%s url=%s", existing_id, clean_url)
+                client.execute("DELETE FROM files WHERE repo_id = ?", [existing_id])
+                client.execute("DELETE FROM repositories WHERE id = ?", [existing_id])
+                existing_id = None
     finally:
         client.close()
 
-    if rows:
-        repo_id = str(rows[0][0])
+    if existing_id:
+        repo_id = existing_id
     else:
         repo_id = str(ingest_repository(clean_url)["repo_id"])
 
@@ -298,6 +308,37 @@ def generate_page_node(payload: dict) -> dict:
                     })
             finally:
                 client.close()
+
+    # Final fallback: read directly from files table if chunks are still empty
+    if not chunks:
+        client = get_db()
+        try:
+            if rel_files:
+                placeholders = ",".join(["?" for _ in rel_files[:5]])
+                f_rows = client.execute(
+                    f"SELECT path, content FROM files WHERE repo_id = ? AND path IN ({placeholders}) AND content IS NOT NULL",
+                    [repo_id] + rel_files[:5],
+                ).rows
+            else:
+                f_rows = []
+            if not f_rows:
+                f_rows = client.execute(
+                    "SELECT path, content FROM files WHERE repo_id = ? AND content IS NOT NULL ORDER BY total_lines DESC LIMIT 5",
+                    [repo_id],
+                ).rows
+            for fpath, fcontent in f_rows:
+                lines = (fcontent or "").splitlines()[:80]
+                if lines:
+                    chunks.append({
+                        "id": f"file:{fpath}",
+                        "path": fpath,
+                        "start_line": 1,
+                        "end_line": len(lines),
+                        "content": "\n".join(lines),
+                        "score": 0.5,
+                    })
+        finally:
+            client.close()
 
     context_blocks = []
     valid_paths: list[str] = []
